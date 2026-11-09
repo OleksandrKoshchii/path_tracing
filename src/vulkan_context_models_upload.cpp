@@ -97,7 +97,6 @@ void VulkanContext::createTLAS()
         .transformOffset = 0
     };
     auto cmd = beginSingleTimeCommands();
-    std::cout << "debug\n";
     cmd.buildAccelerationStructuresKHR({ tlasBuildGeometryInfo }, { &tlasRangeInfo });
     endSingleTimeCommands(cmd);
     std::cout << "SUCCESS: Global World TLAS compiled successfully on GPU! Scene objects count: " 
@@ -180,6 +179,15 @@ void VulkanContext::createSceneObjects()
             modelNameToBlasIndex_[std::string("Cube")]
         }
     );   
+
+    sceneObjects_.emplace_back
+    (
+        vkContextSceneObject
+        {
+            glm::mat4(1.0f),
+            modelNameToBlasIndex_[std::string("mesh.003")]
+        }
+    );
 }
 
 void VulkanContext::createBLASes()
@@ -323,7 +331,7 @@ void VulkanContext::createBLAS(
     cmd.buildAccelerationStructuresKHR({ blasBuildGeometryInfo }, { &blasRangeInfo });
 }
 
-void VulkanContext::allocateModelBuffers(std::string &name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices)
+void VulkanContext::allocateModelBuffers(std::string &name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, uint32_t materialIDoffset)
 {
     vk::DeviceSize vertexSize = sizeof(Vertex) * vertices.size();
     vk::DeviceSize indexSize  = sizeof(uint32_t) * indices.size();
@@ -387,7 +395,6 @@ void VulkanContext::allocateModelBuffers(std::string &name, const std::vector<Ve
         .primitiveCount = static_cast<uint32_t>(indices.size() / 3)
     };
 
-
     vk::BufferDeviceAddressInfo addrVertBufferInfo{
         .buffer = *vertexBufferTemp
     };
@@ -398,11 +405,11 @@ void VulkanContext::allocateModelBuffers(std::string &name, const std::vector<Ve
     };
     vk::DeviceAddress indexBufferAddress = logicalDevice_.getBufferAddress(addrIndBufferInfo);
 
-
     struct MeshPassportGPU pass
     {
         .vertexAddress = vertexBufferAddress,
-        .indexAddress  = indexBufferAddress
+        .indexAddress  = indexBufferAddress,
+        .materialIDsOffset = materialIDoffset
     };
 
     vertexBuffers_.push_back(std::move(vertexBufferTemp));

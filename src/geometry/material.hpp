@@ -2,19 +2,17 @@
 
 #include <glm/glm.hpp>
 
-struct MaterialPBR 
+struct MaterialPBR //64 bytes
 {
-    glm::vec3 albedo;
+    alignas(16) glm::vec3 albedo;
+    alignas(16) glm::vec3 emissive;
     float     roughness;
-    
-    glm::vec3 emissive;
     float     metallic;
-    
-    float     ior;
+    float     ior;        
     float     transmission;
     uint32_t  albedoTexID;
+    uint32_t albedoSamplerID;
     uint32_t  normalTexID;
-    
     uint32_t  metallicRoughnessTexID;
     uint32_t  transmissionTexID;
     float     clearcoat;

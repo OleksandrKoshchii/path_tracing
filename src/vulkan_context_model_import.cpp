@@ -9,44 +9,168 @@ void VulkanContext::uploadAllModels(std::vector<std::string> &filenames)
         uploadModels(filename);
     }
 
-    vk::raii::Buffer stagingBuffer = nullptr;
-    vk::raii::DeviceMemory stagingBufferMemory = nullptr;
+    allocateResourceBuffers();
+}
 
-    size_t size = sizeof(MeshPassportGPU) * meshPassports_.size();
+void VulkanContext::allocateResourceBuffers()
+{
+    {
+        vk::raii::Buffer stagingBuffer = nullptr;
+        vk::raii::DeviceMemory stagingBufferMemory = nullptr;
 
-    createBuffer
-    (
-        size,
-        vk::BufferUsageFlagBits::eTransferSrc,
-        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
-        stagingBuffer,
-        stagingBufferMemory
-    );
+        size_t size = sizeof(MeshPassportGPU) * meshPassports_.size();
 
-    createBuffer
-    (
-        size,
-        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
-        vk::MemoryPropertyFlagBits::eDeviceLocal,
-        meshPassportsBuffer_,
-        meshPassportsMemory_
-    );
+        createBuffer
+        (
+            size,
+            vk::BufferUsageFlagBits::eTransferSrc,
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+            stagingBuffer,
+            stagingBufferMemory
+        );
 
-    void* data = stagingBufferMemory.mapMemory(0, size, {});
-    std::memcpy(data, meshPassports_.data(), size); 
-    stagingBufferMemory.unmapMemory();
+        createBuffer
+        (
+            size,
+            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal,
+            meshPassportsBuffer_,
+            meshPassportsMemory_
+        );
 
-    vk::raii::CommandBuffer cmd = beginSingleTimeCommands(); 
+        void* data = stagingBufferMemory.mapMemory(0, size, {});
+        std::memcpy(data, meshPassports_.data(), size); 
+        stagingBufferMemory.unmapMemory();
 
-    vk::BufferCopy copyRegion{ 
-        .srcOffset = 0, 
-        .dstOffset = 0, 
-        .size      = size 
-    };
-    cmd.copyBuffer(*stagingBuffer, *meshPassportsBuffer_, copyRegion);
+        vk::raii::CommandBuffer cmd = beginSingleTimeCommands(); 
 
-    endSingleTimeCommands(cmd); 
-    std::cout << "[Vulkan VRAM] Mesh passports successfully pushed to DeviceLocal storage." << std::endl;
+        vk::BufferCopy copyRegion
+        { 
+            .srcOffset = 0, 
+            .dstOffset = 0, 
+            .size      = size 
+        };
+        cmd.copyBuffer(*stagingBuffer, *meshPassportsBuffer_, copyRegion);
+
+        endSingleTimeCommands(cmd); 
+        std::cout << "[Vulkan VRAM] Mesh passports successfully pushed to DeviceLocal storage." << std::endl;
+    }
+
+    {
+        vk::raii::Buffer stagingBuffer = nullptr;
+        vk::raii::DeviceMemory stagingBufferMemory = nullptr;
+
+        size_t size = sizeof(uint32_t) * mtlByTriangleIndexArray_.size();
+
+        createBuffer
+        (
+            size,
+            vk::BufferUsageFlagBits::eTransferSrc,
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+            stagingBuffer,
+            stagingBufferMemory
+        );
+
+        createBuffer
+        (
+            size,
+            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal,
+            mtlIDsBuffer_,
+            mtlIDsMemory_
+        );
+
+        void* data = stagingBufferMemory.mapMemory(0, size, {});
+        std::memcpy(data, mtlByTriangleIndexArray_.data(), size); 
+        stagingBufferMemory.unmapMemory();
+
+        vk::raii::CommandBuffer cmd = beginSingleTimeCommands(); 
+
+        vk::BufferCopy copyRegion
+        { 
+            .srcOffset = 0, 
+            .dstOffset = 0, 
+            .size      = size 
+        };
+        cmd.copyBuffer(*stagingBuffer, *mtlIDsBuffer_, copyRegion);
+
+        endSingleTimeCommands(cmd); 
+        std::cout << "[Vulkan VRAM] Material IDs array successfully pushed to DeviceLocal storage." << std::endl;       
+    }
+
+    {
+        vk::raii::Buffer stagingBuffer = nullptr;
+        vk::raii::DeviceMemory stagingBufferMemory = nullptr;
+
+        const std::vector<MaterialPBR> mtls = assetManager_.getMtls();
+
+        size_t size = sizeof(MaterialPBR) * mtls.size();
+        std::cout << "mtls SIZE: " << size << std::endl;
+
+        createBuffer
+        (
+            size,
+            vk::BufferUsageFlagBits::eTransferSrc,
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+            stagingBuffer,
+            stagingBufferMemory
+        );
+
+        createBuffer
+        (
+            size,
+            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            vk::MemoryPropertyFlagBits::eDeviceLocal,
+            mtlsBuffer_,
+            mtlsMemory_
+        );
+
+        void* data = stagingBufferMemory.mapMemory(0, size, {});
+        std::memcpy(data, mtls.data(), size); 
+        stagingBufferMemory.unmapMemory();
+
+        vk::raii::CommandBuffer cmd = beginSingleTimeCommands(); 
+
+        vk::BufferCopy copyRegion
+        { 
+            .srcOffset = 0, 
+            .dstOffset = 0, 
+            .size      = size 
+        };
+        cmd.copyBuffer(*stagingBuffer, *mtlsBuffer_, copyRegion);
+
+        endSingleTimeCommands(cmd); 
+        std::cout << "[Vulkan VRAM] Materials array successfully pushed to DeviceLocal storage." << std::endl;       
+    }
+}
+
+vk::Filter getVkFilter(int gltfFilter) {
+    switch (gltfFilter) {
+        case 9728: return vk::Filter::eNearest; // NEAREST
+        case 9729: return vk::Filter::eLinear;  // LINEAR
+        // Для minFilter могут прийти варианты с MIP-маппингом (например, NEAREST_MIPMAP_NEAREST)
+        // Но базовый фильтр текстуры все равно остается Nearest или Linear
+        case 9984: case 9985: return vk::Filter::eNearest;
+        case 9986: case 9987: return vk::Filter::eLinear;
+        default: return vk::Filter::eLinear;
+    }
+}
+
+vk::SamplerMipmapMode getVkMipmapMode(int gltfFilter) {
+    switch (gltfFilter) {
+        case 9984: case 9986: return vk::SamplerMipmapMode::eNearest;
+        case 9985: case 9987: return vk::SamplerMipmapMode::eLinear;
+        default: return vk::SamplerMipmapMode::eLinear;
+    }
+}
+
+vk::SamplerAddressMode getVkAddressMode(int gltfWrap) {
+    switch (gltfWrap) {
+        case 10497: return vk::SamplerAddressMode::eRepeat;               // REPEAT
+        case 33071: return vk::SamplerAddressMode::eClampToEdge;          // CLAMP_TO_EDGE
+        case 33648: return vk::SamplerAddressMode::eMirroredRepeat;      // MIRRORED_REPEAT
+        default: return vk::SamplerAddressMode::eRepeat;
+    }
 }
 
 void VulkanContext::uploadModels(std::string& filename)
@@ -67,7 +191,240 @@ void VulkanContext::uploadModels(std::string& filename)
         throw std::runtime_error("failed to load glTF buffers for: " + filename);
     }
 
-    // 2. ГЛАВНЫЙ ЦИКЛ: ОБХОДИМ КАЖДЫЙ МЕШ В ФАЙЛЕ ИЗОЛИРОВАННО
+    uint32_t imageVectorOffset = static_cast<uint32_t>(imageViews_.size());
+
+    for(int i = 0; i < data->images_count; i++)
+    {
+        auto& image = data->images[i];
+
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        unsigned char* pixels = nullptr;
+
+        if(image.buffer_view != nullptr)
+        {
+            const uint8_t* baseBufferData = (const uint8_t*)image.buffer_view->buffer->data;
+    
+            const uint8_t* fileBytesInMemory = baseBufferData + image.buffer_view->offset;
+    
+            size_t fileSize = image.buffer_view->size;
+
+            pixels = stbi_load_from_memory(
+                fileBytesInMemory, 
+                static_cast<int>(fileSize), 
+                &width, 
+                &height, 
+                &channels, 
+                4
+            );
+        }
+        else if (image.uri != nullptr)
+        {
+            pixels = stbi_load(
+                image.uri, 
+                &width, 
+                &height, 
+                &channels, 
+                4
+            );
+        }
+
+        if(!pixels)
+        {
+            throw std::runtime_error("Can not upload texture!\n");
+        }
+
+        size_t size = static_cast<size_t>(width * height * 4);
+
+        vk::raii::Buffer stagingBuffer = nullptr;
+        vk::raii::DeviceMemory stagingBufferMemory = nullptr;
+
+        createBuffer
+        (
+            size,
+            vk::BufferUsageFlagBits::eTransferSrc,
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
+            stagingBuffer,
+            stagingBufferMemory
+        );
+
+        void* mappedMemory = stagingBufferMemory.mapMemory(0, size, {});
+        std::memcpy(mappedMemory, pixels, size);
+        stagingBufferMemory.unmapMemory();
+
+        vk::raii::Image textureImage = nullptr;
+        vk::raii::DeviceMemory textureImageMemory = nullptr;
+
+        vk::ImageCreateInfo imageInfo
+        {
+            .flags = {},
+            .imageType = vk::ImageType::e2D,
+            .format = vk::Format::eR8G8B8A8Srgb,
+            .extent = vk::Extent3D(static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1),
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+            .sharingMode = vk::SharingMode::eExclusive
+        };
+
+        textureImage = vk::raii::Image(logicalDevice_, imageInfo);
+
+        vk::MemoryRequirements memRequirements = textureImage.getMemoryRequirements();
+
+        vk::MemoryAllocateInfo allocInfo{
+            .allocationSize = memRequirements.size,
+            .memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal)
+        };
+
+        textureImageMemory = vk::raii::DeviceMemory(logicalDevice_, allocInfo);
+
+        textureImage.bindMemory(*textureImageMemory, 0);
+
+        auto cmd = beginSingleTimeCommands();
+
+	    vk::ImageMemoryBarrier2 preBarrier = 
+        {
+	        .srcStageMask        = vk::PipelineStageFlagBits2::eNone,
+	        .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	        .dstStageMask        = vk::PipelineStageFlagBits2::eTransfer,
+    	    .dstAccessMask       = vk::AccessFlagBits2::eTransferWrite,
+	        .oldLayout           = vk::ImageLayout::eUndefined,
+            .newLayout           = vk::ImageLayout::eTransferDstOptimal,
+    	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    	    .image               = *textureImage,
+	        .subresourceRange    = 
+            {
+	            .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	            .baseMipLevel   = 0,
+	            .levelCount     = 1,
+	            .baseArrayLayer = 0,
+	            .layerCount     = 1
+            }
+        };
+
+	    vk::DependencyInfo preDependencyInfo = 
+        {
+	        .dependencyFlags         = {},
+	        .imageMemoryBarrierCount = 1,
+	        .pImageMemoryBarriers    = &preBarrier
+        };
+
+        cmd.pipelineBarrier2(preDependencyInfo);
+
+        vk::BufferImageCopy region
+        {
+            .bufferOffset = 0,      // Смещение в байтах от начала буфера (у нас 0)
+            .bufferRowLength = 0,   // Выравнивание строк (0 означает, что пиксели упакованы плотно, без паддингов)
+            .bufferImageHeight = 0, // Выравнивание по высоте (0 — плотная упаковка)
+    
+            .imageSubresource = vk::ImageSubresourceLayers
+            {
+                .aspectMask = vk::ImageAspectFlagBits::eColor,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1
+            },
+    
+            .imageOffset = vk::Offset3D(0, 0, 0),
+    
+            .imageExtent = vk::Extent3D(static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1) 
+        };
+
+        cmd.copyBufferToImage(*stagingBuffer, *textureImage, vk::ImageLayout::eTransferDstOptimal, region);
+
+	    vk::ImageMemoryBarrier2 postBarrier = 
+        {
+	        .srcStageMask        = vk::PipelineStageFlagBits2::eTransfer,
+	        .srcAccessMask       = vk::AccessFlagBits2::eTransferWrite,
+	        .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+    	    .dstAccessMask       = vk::AccessFlagBits2::eShaderRead,
+	        .oldLayout           = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout           = vk::ImageLayout::eShaderReadOnlyOptimal,
+    	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    	    .image               = *textureImage,
+	        .subresourceRange    = 
+            {
+	            .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	            .baseMipLevel   = 0,
+	            .levelCount     = 1,
+	            .baseArrayLayer = 0,
+	            .layerCount     = 1
+            }
+        };
+
+	    vk::DependencyInfo postDependencyInfo = 
+        {
+	        .dependencyFlags         = {},
+	        .imageMemoryBarrierCount = 1,
+	        .pImageMemoryBarriers    = &postBarrier
+        };
+
+        cmd.pipelineBarrier2(postDependencyInfo);
+
+        endSingleTimeCommands(cmd);
+
+        vk::ImageViewCreateInfo imageViewCreateInfo
+        {
+            .image = *textureImage,
+            .viewType         = vk::ImageViewType::e2D,
+            .format           = vk::Format::eR8G8B8A8Srgb,
+            .subresourceRange = 
+            {
+                .aspectMask = vk::ImageAspectFlagBits::eColor, 
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1
+            }
+        };
+
+        imageViews_.emplace_back(vk::raii::ImageView(logicalDevice_, imageViewCreateInfo));
+        imageBuffers_.push_back(std::move(textureImage));
+        imageMemories_.push_back(std::move(textureImageMemory));
+
+        stbi_image_free(pixels);
+    }
+
+    uint32_t samplerVectorOffset = static_cast<uint32_t>(samplers_.size());
+
+    for (size_t i = 0; i < data->samplers_count; i++) 
+    {
+        const cgltf_sampler& gltfSampler = data->samplers[i];
+
+        vk::SamplerCreateInfo samplerInfo
+        {
+            .flags        = {},
+            .magFilter    = vk::Filter::eNearest,//getVkFilter(gltfSampler.mag_filter),
+            .minFilter    = vk::Filter::eNearest,//getVkFilter(gltfSampler.min_filter),
+            .mipmapMode   = vk::SamplerMipmapMode::eNearest,//getVkMipmapMode(gltfSampler.min_filter),
+            .addressModeU = getVkAddressMode(gltfSampler.wrap_s),
+            .addressModeV = getVkAddressMode(gltfSampler.wrap_t),
+            .addressModeW = vk::SamplerAddressMode::eRepeat,
+        
+            .mipLodBias   = 0.0f,
+            .anisotropyEnable = true,
+            .maxAnisotropy    = 16.0f,
+        
+            .compareEnable    = false,
+            .compareOp        = vk::CompareOp::eAlways,
+        
+            .minLod           = 0.0f,
+            .maxLod           = 1.0f,
+        
+            .borderColor      = vk::BorderColor::eIntOpaqueBlack,
+            .unnormalizedCoordinates = false
+        };
+
+        samplers_.emplace_back(vk::raii::Sampler(logicalDevice_, samplerInfo));
+    }
+
+    //data->images->uri
+
     for (cgltf_size m = 0; m < data->meshes_count; ++m)
     {
         cgltf_mesh& mesh = data->meshes[m];
@@ -87,52 +444,71 @@ void VulkanContext::uploadModels(std::string& filename)
         {
             cgltf_primitive& primitive = mesh.primitives[p];
             
-            // ─── ЭТАП А: ОБРАБОТКА МАТЕРИАЛА САБМЕША ───
-            uint32_t currentSubmeshMaterialID = 0; // 0 - ID дефолтного материала
+            uint32_t currentSubmeshMaterialID = 0; // 0 - default ID
 
             if (primitive.material) 
             {
                 std::string matName = primitive.material->name ? primitive.material->name 
                                       : meshName + "_material_" + std::to_string(p);
                 
-                uint32_t result;                
+                uint32_t resultID;                
 
-                if(assetManager_.materialExists(matName, result))
+                if(assetManager_.materialExists(matName, resultID))
                 {
-                    currentSubmeshMaterialID = result;
+                    currentSubmeshMaterialID = resultID;
                     std::cout << "  [Existing Material Reused] Name: '" << matName << "' -> ID: " << currentSubmeshMaterialID << std::endl;
                 }
                 else
                 {
                     MaterialPBR newMaterial{};
-                    if (primitive.material->has_pbr_metallic_roughness) {
+                    if (primitive.material->has_pbr_metallic_roughness) 
+                    {
                         auto& pbr = primitive.material->pbr_metallic_roughness;
                         newMaterial.albedo = glm::vec3(pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]);
                         newMaterial.roughness = pbr.roughness_factor;
                         newMaterial.metallic  = pbr.metallic_factor;
+                            if (pbr.base_color_texture.texture != nullptr) 
+                            {
+                                cgltf_texture* texture = pbr.base_color_texture.texture;
+        
+                                if (texture->image != nullptr) {
+
+                                uint32_t imageIndex = imageVectorOffset + static_cast<uint32_t>(texture->image - data->images);
+            
+                                newMaterial.albedoTexID = imageIndex;
+
+                                uint32_t samplerIndex = samplerVectorOffset + static_cast<uint32_t>(texture->sampler - data->samplers);
+
+                                newMaterial.albedoSamplerID = samplerIndex;
+                            } else {
+                                newMaterial.albedoTexID = 0xFFFFFFFF;
+                            }
+                        } 
+                        else 
+                        {
+                            newMaterial.albedoTexID = 0xFFFFFFFF;
+                        }
                     }
                     
-                    // Вы всегда можете здесь перехватить логику и донастроить кастомные параметры:
-                    // if (matName == "MyEmissiveGlass") { newMaterial.emissive = glm::vec3(10.0f); }
-
-                    uint32_t resultMtlIndex;
-
-                    assetManager_.addMaterialPBR(newMaterial, matName, resultMtlIndex);
+                    assetManager_.addMaterialPBR(newMaterial, matName, resultID);
                     
-                    std::cout << "  [New Material Created] Name: '" << matName << "' -> Registered ID: " << resultMtlIndex << std::endl;
+                    std::cout << "  [New Material Created] Name: '" << matName << "' -> Registered ID: " << result << " .Albedo: (" << newMaterial.albedo.x <<", " << newMaterial.albedo.y << ", " << newMaterial.albedo.z << ")\n";
+
+                    currentSubmeshMaterialID = resultID;
                 }
             }
 
-            // Нам нужно знать локальный vertexOffset внутри ЭТОГО меша для сшивки сабмешей
             uint32_t submeshVertexOffset = static_cast<uint32_t>(meshVertices.size());
 
-            // ─── ЭТАП Б: СБОРКА ВЕРШИН САБМЕША ───
             cgltf_accessor* posAccessor = nullptr;
             cgltf_accessor* normAccessor = nullptr;
+            cgltf_accessor* uvAccessor = nullptr;
+
 
             for (cgltf_size a = 0; a < primitive.attributes_count; ++a) {
                 if (primitive.attributes[a].type == cgltf_attribute_type_position) posAccessor = primitive.attributes[a].data;
                 if (primitive.attributes[a].type == cgltf_attribute_type_normal) normAccessor = primitive.attributes[a].data;
+                if (primitive.attributes[a].type == cgltf_attribute_type_texcoord && primitive.attributes[a].index == 0) uvAccessor = primitive.attributes[a].data;
             }
 
             if (!posAccessor) continue;
@@ -152,21 +528,30 @@ void VulkanContext::uploadModels(std::string& filename)
                 } else {
                     vertex.n = glm::vec3(0.0f, 1.0f, 0.0f);
                 }
+
+                if (uvAccessor) 
+                {
+                    float uv[2];
+                    cgltf_accessor_read_float(uvAccessor, i, uv, 2);
+                    vertex.uv = glm::vec2(uv[0], uv[1]); 
+                } 
+                else 
+                {
+                    vertex.uv = glm::vec2(0.0f, 0.0f);
+                }
+
                 meshVertices.push_back(vertex);
             }
 
-            // ─── ЭТАП В: СБОРКА ИНДЕКСОВ И ПРИВЯЗКА К МАТЕРИАЛАМ ───
             if (primitive.indices)
             {
                 size_t indexCount = primitive.indices->count;
                 for (size_t i = 0; i < indexCount; ++i)
                 {
                     uint32_t rawIndex = static_cast<uint32_t>(cgltf_accessor_read_index(primitive.indices, i));
-                    // Смещаем индекс строго в рамках текущих векторов этого отдельного меша
                     meshIndices.push_back(rawIndex + submeshVertexOffset);
                 }
 
-                // Вшиваем ID материала в параллельную ленту треугольников текущего меша
                 size_t triangleCount = indexCount / 3;
                 for (size_t t = 0; t < triangleCount; ++t)
                 {
@@ -180,10 +565,20 @@ void VulkanContext::uploadModels(std::string& filename)
         std::cout << "    Indices count         : " << meshIndices.size() << std::endl;
         std::cout << "    Triangle Material IDs : " << triangleMaterialIDs.size() << " entries." << std::endl;
 
-        allocateModelBuffers(meshName, meshVertices, meshIndices);
+        if(meshName == "Cube.001")
+        {
+            for(int i = 0; i <triangleMaterialIDs.size(); i++ )
+            {
+                std::cout << triangleMaterialIDs[i] << " ";
+            }
+            std::cout << std::endl;
+        }
+
+        allocateModelBuffers(meshName, meshVertices, meshIndices, static_cast<uint32_t>(mtlByTriangleIndexArray_.size()));
+
+        mtlByTriangleIndexArray_.insert(mtlByTriangleIndexArray_.end(), triangleMaterialIDs.begin(), triangleMaterialIDs.end());     
     }
 
-    // 3. СТИРАЕМ ДАННЫЕ ПАРСЕРА
     cgltf_free(data);
     std::cout << "\n[cgltf] Parsing file " << filename << " completed successfully!" << std::endl;
 }

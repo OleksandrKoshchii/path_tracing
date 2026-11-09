@@ -110,7 +110,6 @@ void VulkanContext::recordComputePipelineCommandBuffer(uint32_t imageIndex)
     auto &commandBuffer = commandBuffers_[frameIndex];
 
     commandBuffer.begin({});
-
     transition_image_layout(
         imageIndex,
         vk::ImageLayout::eUndefined,                               // we don't care about previous result
@@ -127,7 +126,15 @@ void VulkanContext::recordComputePipelineCommandBuffer(uint32_t imageIndex)
         vk::PipelineBindPoint::eCompute, 
         *computePipelineLayout_,
         0,                               
-        *descriptorSets_[imageIndex],
+        *descriptorSets_[0][0],
+        nullptr
+    );
+
+    commandBuffer.bindDescriptorSets(
+        vk::PipelineBindPoint::eCompute, 
+        *computePipelineLayout_,
+        1,                               
+        *descriptorSets_[1][imageIndex],
         nullptr
     );
 
@@ -204,6 +211,7 @@ void VulkanContext::update(Scene& scene)
     glm::mat4 view = glm::lookAt(camInfo.position, camInfo.position + camInfo.dirForward, camInfo.dirUp);
     glm::mat4 proj = glm::perspective(camInfo.fovy, ASPECT, 0.1f, 100.f);
 
-    camera.invProjView = inverse(proj * view);
+    camera.projView = proj * view;
+    camera.invProjView = inverse(camera.projView);
     camera.position = camInfo.position;
 }

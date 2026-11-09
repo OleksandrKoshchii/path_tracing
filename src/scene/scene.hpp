@@ -6,8 +6,8 @@ class Scene
 {
 public:
     Scene() : camInfo_(CameraInfo{
-                                .position   = glm::vec3(0.f, 0.f, -5.f),
-                                .dirForward = glm::vec3(0.f, 0.f, 1.f),
+                                .position   = glm::vec3(0.f, 0.f, 5.f),
+                                .dirForward = glm::vec3(0.f, 0.f, -1.f),
                                 .dirUp      = glm::vec3(0.f, 1.f, 0.f),
                                 .fovy       = glm::radians(45.f),
                                 .yaw = 0.f,

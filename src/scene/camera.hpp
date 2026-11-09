@@ -6,6 +6,7 @@
 struct Camera
 {
    glm::mat4 invProjView;
+   glm::mat4 projView;
    glm::vec3 position;
    float width;
    float height;

@@ -93,6 +93,7 @@ set(PROJECT_SOURCES
     "${SRC_DIR}/scene/scene.cpp"
     "${SRC_DIR}/asset_manager.cpp"
     "${SRC_DIR}/cgltf.cpp"
+    "${SRC_DIR}/stb_image.cpp"
 )
 
 

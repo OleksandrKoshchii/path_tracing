@@ -4,4 +4,6 @@ build/
 assets/
 cgltf.h
 cgltf.cpp
+stb_image.h
+stb_image.cpp
 tiny_obj_loader.h

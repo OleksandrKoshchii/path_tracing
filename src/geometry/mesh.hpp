@@ -7,6 +7,7 @@ struct MeshPassportGPU
 {
     uint64_t vertexAddress;
     uint64_t indexAddress;
+    uint32_t materialIDsOffset;
 };
 
 struct MeshInfo

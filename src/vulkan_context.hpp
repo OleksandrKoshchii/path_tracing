@@ -20,7 +20,9 @@
 #include "scene/scene.hpp"
 #include "asset_manager.hpp"
 #include "geometry/vertex.hpp"
+#include "texture.hpp"
 #include "cgltf.h"
+#include "stb_image.h"
 
 #ifdef NDEBUG
 constexpr bool enableValidationLayers = false;
@@ -73,10 +75,13 @@ private:
     vk::raii::PipelineLayout computePipelineLayout_ = nullptr;
     vk::raii::Pipeline computePipeline_ = nullptr;
 
-    vk::raii::DescriptorSetLayout descriptorSetLayout_ = nullptr;
+    vk::raii::DescriptorSetLayout descriptorSetLayout0_ = nullptr; //static
+    vk::raii::DescriptorSetLayout descriptorSetLayout1_ = nullptr; //dynamic
+    std::vector<vk::raii::DescriptorSetLayout> descriptorSetLayoutsRAII_;
+    std::vector<vk::DescriptorSetLayout> descriptorSetLayouts_;
 
     vk::raii::DescriptorPool descriptorPool_ = nullptr;
-    vk::raii::DescriptorSets descriptorSets_ = nullptr;
+    std::vector<vk::raii::DescriptorSets> descriptorSets_; //0 - static, 1 - dynamic
 
     uint32_t queueIndex_ = ~0u;
     vk::raii::CommandPool commandPool_ = nullptr;
@@ -113,6 +118,12 @@ private:
     vk::raii::Buffer meshPassportsBuffer_ = nullptr;
     vk::raii::DeviceMemory meshPassportsMemory_ = nullptr;
 
+    std::vector<uint32_t> mtlByTriangleIndexArray_; //array that describes the material ID for each triangle for each mesh. Size = meshes quantity * triangles quanity of that mesh
+    vk::raii::Buffer mtlIDsBuffer_ = nullptr;
+    vk::raii::DeviceMemory mtlIDsMemory_ = nullptr;
+
+    vk::raii::Buffer mtlsBuffer_ = nullptr;
+    vk::raii::DeviceMemory mtlsMemory_ = nullptr;
     
     //####################
     //#       BLAS       #
@@ -133,6 +144,14 @@ private:
     vk::raii::Buffer tlasBuffer_ = nullptr;
     vk::raii::DeviceMemory tlasMemory_ = nullptr;
     vk::raii::AccelerationStructureKHR tlasHandle_ = nullptr;
+
+    //##########################################
+    //#       TEXTURES, SAMPLERS, IMAGES       #
+    //##########################################
+    std::vector<vk::raii::Image> imageBuffers_;
+    std::vector<vk::raii::DeviceMemory> imageMemories_;
+    std::vector<vk::raii::ImageView> imageViews_;
+    std::vector<vk::raii::Sampler> samplers_;
 
     Camera camera;
 
@@ -208,9 +227,11 @@ private:
 
     void uploadAllModels(std::vector<std::string> &filenames);
 
+    void allocateResourceBuffers();
+
     void uploadModels(std::string& filename);
 
-    void allocateModelBuffers(std::string &name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
+    void allocateModelBuffers(std::string &name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, uint32_t materialIDoffset);
 
     void createBuffer(
         vk::DeviceSize size, 
