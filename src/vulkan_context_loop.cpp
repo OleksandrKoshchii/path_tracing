@@ -1,7 +1,180 @@
 #include "vulkan_context.hpp"
 
+void VulkanContext::executePathTracing()
+{
+    auto fenceResult = logicalDevice_.waitForFences(*inFlightFences_[0], vk::True, UINT64_MAX);
+	if (fenceResult != vk::Result::eSuccess)
+	{
+		throw std::runtime_error("failed to wait for fence!");
+	}
+	logicalDevice_.resetFences(*inFlightFences_[0]);
+
+    auto [result, imageIndex] = swapChain_.acquireNextImage(UINT64_MAX, *presentCompleteSemaphores_[0], nullptr);
+
+    commandBuffers_[0].reset();
+
+    vk::PipelineStageFlags waitDestinationStageMask;
+
+    recordPathTracingAndPostprocessingPipelineCommandBuffer(imageIndex);
+    waitDestinationStageMask = ( vk::PipelineStageFlagBits::eComputeShader );
+
+    const vk::SubmitInfo   submitInfo
+    {
+        .waitSemaphoreCount   = 1,
+        .pWaitSemaphores      = &*presentCompleteSemaphores_[0],
+        .pWaitDstStageMask    = &waitDestinationStageMask,
+        .commandBufferCount   = 1,
+        .pCommandBuffers      = &*commandBuffers_[0],
+        .signalSemaphoreCount = 1,
+        .pSignalSemaphores    = &*renderFinishedSemaphores_[imageIndex]
+    };
+
+    graphicsAndComputeQueue_.submit(submitInfo, *inFlightFences_[0]);
+
+    const vk::PresentInfoKHR presentInfoKHR{.waitSemaphoreCount = 1, .pWaitSemaphores = &*renderFinishedSemaphores_[imageIndex], .swapchainCount = 1, .pSwapchains = &*swapChain_, .pImageIndices = &imageIndex};
+	result = graphicsAndComputeQueue_.presentKHR(presentInfoKHR);
+	switch (result)
+	{
+		case vk::Result::eSuccess:
+			break;
+		case vk::Result::eSuboptimalKHR:
+			std::cout << "vk::Queue::presentKHR returned vk::Result::eSuboptimalKHR !\n";
+			break;
+		default:
+			break;        // an unexpected result is returned!
+	}
+
+    currentSample++;
+    pushData.sampleIndex++;
+}
+
+void VulkanContext::recordPathTracingAndPostprocessingPipelineCommandBuffer(uint32_t imageIndex)
+{
+    auto &commandBuffer = commandBuffers_[0];
+    commandBuffer.begin({});
+
+    transition_image_layout(
+        imageIndex,
+        vk::ImageLayout::eUndefined,
+        vk::ImageLayout::eGeneral,
+        {},
+        vk::AccessFlagBits2::eShaderStorageWrite,
+        vk::PipelineStageFlagBits2::eTopOfPipe,
+        vk::PipelineStageFlagBits2::eComputeShader
+    );
+
+    uint32_t groupX = static_cast<uint32_t>(std::ceil(static_cast<float>(WIDTH) / 16.f));
+    uint32_t groupY = static_cast<uint32_t>(std::ceil(static_cast<float>(HEIGHT) / 16.f));
+
+    // 1. PATH TRACING
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *pathTracingPipeline_);
+
+    commandBuffer.bindDescriptorSets(
+        vk::PipelineBindPoint::eCompute, 
+        *pathTracingPipelineLayout_,
+        0,                               
+        *pathTracingDescriptorSets_[0][0], // Set 0: TLAS, accumulationImage_ ...
+        nullptr
+    );
+
+    commandBuffer.bindDescriptorSets(
+        vk::PipelineBindPoint::eCompute, 
+        *pathTracingPipelineLayout_,
+        1,                               
+        *pathTracingDescriptorSets_[1][imageIndex], // Set 1: storageImage
+        nullptr
+    );
+
+    commandBuffer.pushConstants<PushData>(
+        *pathTracingPipelineLayout_,
+        vk::ShaderStageFlagBits::eCompute,
+        0,
+        pushData
+    );
+
+    commandBuffer.dispatch(groupX, groupY, 1);
+
+    // 2. MEMORY SYNC
+    vk::ImageMemoryBarrier2 accumBarrier
+    {
+        .srcStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+        .srcAccessMask       = vk::AccessFlagBits2::eShaderStorageWrite,
+        .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+        .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead,
+        .oldLayout           = vk::ImageLayout::eGeneral,
+        .newLayout           = vk::ImageLayout::eGeneral,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image               = *accumulationImage_,
+        .subresourceRange    = 
+        {
+            .aspectMask     = vk::ImageAspectFlagBits::eColor,
+            .baseMipLevel   = 0,
+            .levelCount     = 1,
+            .baseArrayLayer = 0,
+            .layerCount     = 1
+        }
+    };
+
+    vk::DependencyInfo depInfo
+    {
+        .imageMemoryBarrierCount = 1,
+        .pImageMemoryBarriers    = &accumBarrier
+    };
+    commandBuffer.pipelineBarrier2(depInfo);
+
+    // 4. POSTPROCESSING
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *postprocessingPipeline_);
+
+    commandBuffer.bindDescriptorSets(
+        vk::PipelineBindPoint::eCompute, 
+        *postprocessingPipelineLayout_,
+        0,                               
+        *postprocessingDescriptorSets_[0][0], // Set 0: accumulationImage_
+        nullptr
+    );
+
+    commandBuffer.bindDescriptorSets(
+        vk::PipelineBindPoint::eCompute, 
+        *postprocessingPipelineLayout_, // Set 1: storageImage (swapchain)
+        1,                               
+        *postprocessingDescriptorSets_[1][imageIndex],
+        nullptr
+    );
+
+    commandBuffer.pushConstants<uint32_t>(
+        *postprocessingPipelineLayout_,
+        vk::ShaderStageFlagBits::eCompute,
+        0,
+        currentSample + 1
+    );
+
+    commandBuffer.dispatch(groupX, groupY, 1);
+
+    // 5. SWAPCHAIN TO PRESENT
+    transition_image_layout(
+        imageIndex,
+        vk::ImageLayout::eGeneral,
+        vk::ImageLayout::ePresentSrcKHR,
+        vk::AccessFlagBits2::eShaderStorageWrite,
+        {},
+        vk::PipelineStageFlagBits2::eComputeShader,
+        vk::PipelineStageFlagBits2::eBottomOfPipe
+    );
+
+    commandBuffer.end();
+}
+
 void VulkanContext::drawFrame(PipelineType type)
 {
+
+    /*switch(type)
+    {
+        case PipelineType::PATH_TRACING:
+
+    }*/
+
+
     auto fenceResult = logicalDevice_.waitForFences(*inFlightFences_[frameIndex], vk::True, UINT64_MAX);
 	if (fenceResult != vk::Result::eSuccess)
 	{
@@ -17,10 +190,10 @@ void VulkanContext::drawFrame(PipelineType type)
 
     switch(type)
     {
-        case PipelineType::Graphics:
+        /*case PipelineType::Graphics:
             recordGraphicsPipelineCommandBuffer(imageIndex);
             waitDestinationStageMask = ( vk::PipelineStageFlagBits::eColorAttachmentOutput );
-            break;
+            break;*/
         case PipelineType::Compute:
             recordComputePipelineCommandBuffer(imageIndex);
             waitDestinationStageMask = ( vk::PipelineStageFlagBits::eComputeShader );
@@ -54,9 +227,10 @@ void VulkanContext::drawFrame(PipelineType type)
 	}
 
     frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
+    
 }
 
-void VulkanContext::recordGraphicsPipelineCommandBuffer(uint32_t imageIndex)
+/*void VulkanContext::recordGraphicsPipelineCommandBuffer(uint32_t imageIndex)
 {
     auto &commandBuffer = commandBuffers_[frameIndex];
 
@@ -103,7 +277,7 @@ void VulkanContext::recordGraphicsPipelineCommandBuffer(uint32_t imageIndex)
 	    vk::PipelineStageFlagBits2::eBottomOfPipe                  // dstStage
 	);
 	commandBuffer.end();
-}
+}*/
 
 void VulkanContext::recordComputePipelineCommandBuffer(uint32_t imageIndex)
 {
@@ -120,29 +294,29 @@ void VulkanContext::recordComputePipelineCommandBuffer(uint32_t imageIndex)
         vk::PipelineStageFlagBits2::eComputeShader                 // dstStage
     );
 
-    commandBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *computePipeline_);
+    commandBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *pathTracingPipeline_);
 
     commandBuffer.bindDescriptorSets(
         vk::PipelineBindPoint::eCompute, 
-        *computePipelineLayout_,
+        *pathTracingPipelineLayout_,
         0,                               
-        *descriptorSets_[0][0],
+        *pathTracingDescriptorSets_[0][0],
         nullptr
     );
 
     commandBuffer.bindDescriptorSets(
         vk::PipelineBindPoint::eCompute, 
-        *computePipelineLayout_,
+        *pathTracingPipelineLayout_,
         1,                               
-        *descriptorSets_[1][imageIndex],
+        *pathTracingDescriptorSets_[1][imageIndex],
         nullptr
     );
 
-    commandBuffer.pushConstants<Camera>(
-        *computePipelineLayout_,
+    commandBuffer.pushConstants<PushData>(
+        *pathTracingPipelineLayout_,
         vk::ShaderStageFlagBits::eCompute,
         0,
-        camera
+        pushData
     );
 
     commandBuffer.dispatch(
@@ -211,7 +385,10 @@ void VulkanContext::update(Scene& scene)
     glm::mat4 view = glm::lookAt(camInfo.position, camInfo.position + camInfo.dirForward, camInfo.dirUp);
     glm::mat4 proj = glm::perspective(camInfo.fovy, ASPECT, 0.1f, 100.f);
 
-    camera.projView = proj * view;
-    camera.invProjView = inverse(camera.projView);
-    camera.position = camInfo.position;
+    pushData.projView = proj * view;
+    pushData.invProjView = inverse(pushData.projView);
+    pushData.position = camInfo.position;
+
+    pushData.sampleIndex = 0;
+    currentSample = 0;
 }

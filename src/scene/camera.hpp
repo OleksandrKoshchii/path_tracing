@@ -3,13 +3,14 @@
 #include <glm/glm.hpp>
 #include <cstdint>
 
-struct Camera
+struct PushData
 {
    glm::mat4 invProjView;
    glm::mat4 projView;
    glm::vec3 position;
    float width;
    float height;
+   uint32_t sampleIndex;
 };
 
 struct CameraInfo

@@ -5,7 +5,7 @@
 struct MaterialPBR //64 bytes
 {
     alignas(16) glm::vec3 albedo;
-    alignas(16) glm::vec3 emissive;
+    alignas(16) glm::vec4 emissive; // xyz-color w-strength
     float     roughness;
     float     metallic;
     float     ior;        
@@ -13,7 +13,9 @@ struct MaterialPBR //64 bytes
     uint32_t  albedoTexID;
     uint32_t albedoSamplerID;
     uint32_t  normalTexID;
+    uint32_t  normalSamplerID;
     uint32_t  metallicRoughnessTexID;
+    uint32_t  metallicRoughnessSamplerID;
     uint32_t  transmissionTexID;
     float     clearcoat;
     float     clearcoatRoughness;

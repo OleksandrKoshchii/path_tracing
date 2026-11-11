@@ -168,24 +168,23 @@ void VulkanContext::createSceneObjects()
         vkContextSceneObject
         {
             glm::mat4(1.0f),
-            modelNameToBlasIndex_[std::string("Sphere")]
+            modelNameToBlasIndex_[std::string("Plane")]
         }
     );
-     sceneObjects_.emplace_back
-    (
-        vkContextSceneObject
-        {
-            glm::mat4(1.0f),
-            modelNameToBlasIndex_[std::string("Cube")]
-        }
-    );   
-
     sceneObjects_.emplace_back
     (
         vkContextSceneObject
         {
             glm::mat4(1.0f),
             modelNameToBlasIndex_[std::string("mesh.003")]
+        }
+    );
+    sceneObjects_.emplace_back
+    (
+        vkContextSceneObject
+        {
+            glm::mat4(1.0f),
+            modelNameToBlasIndex_[std::string("Sphere")]
         }
     );
 }
@@ -457,6 +456,72 @@ void VulkanContext::createBuffer(
     bufferMemory = vk::raii::DeviceMemory(logicalDevice_, allocInfo);
 
     buffer.bindMemory(*bufferMemory, 0);
+}
+
+void VulkanContext::createImage(
+    uint32_t width, 
+    uint32_t height, 
+    vk::Format format, 
+    vk::ImageTiling tiling, 
+    vk::ImageUsageFlags usage, 
+    vk::MemoryPropertyFlags properties, 
+    vk::raii::Image& image, 
+    vk::raii::DeviceMemory& imageMemory,
+    vk::raii::ImageView& imageView)
+{
+    vk::ImageCreateInfo imageInfo
+    {
+        .flags         = {},
+        .imageType     = vk::ImageType::e2D,
+        .format        = format,
+        .extent        = vk::Extent3D{ width, height, 1 },
+        .mipLevels     = 1,
+        .arrayLayers   = 1,
+        .samples       = vk::SampleCountFlagBits::e1,
+        .tiling        = tiling, //eOptimal || eLinear
+        .usage         = usage,  // eStorage (RWTexture) || eSampled (Texture2D)
+        .sharingMode   = vk::SharingMode::eExclusive,
+        .initialLayout = vk::ImageLayout::eUndefined
+    };
+
+    image = vk::raii::Image(logicalDevice_, imageInfo);
+
+    vk::MemoryRequirements memRequirements = image.getMemoryRequirements();
+
+    vk::MemoryAllocateInfo allocInfo
+    {
+        .allocationSize  = memRequirements.size,
+        .memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits, properties)
+    };
+
+    imageMemory = vk::raii::DeviceMemory(logicalDevice_, allocInfo);
+
+    image.bindMemory(*imageMemory, 0);
+
+    vk::ImageViewCreateInfo viewInfo
+    {
+        .flags    = {},
+        .image    = *image,
+        .viewType = vk::ImageViewType::e2D,
+        .format   = format,
+        .components = 
+        {
+            .r = vk::ComponentSwizzle::eIdentity,
+            .g = vk::ComponentSwizzle::eIdentity,
+            .b = vk::ComponentSwizzle::eIdentity,
+            .a = vk::ComponentSwizzle::eIdentity
+        },
+        .subresourceRange = 
+        {
+            .aspectMask     = vk::ImageAspectFlagBits::eColor,
+            .baseMipLevel   = 0,
+            .levelCount     = 1,
+            .baseArrayLayer = 0,
+            .layerCount     = 1
+        }
+    };
+
+    imageView = vk::raii::ImageView(logicalDevice_, viewInfo);
 }
 
 uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties)

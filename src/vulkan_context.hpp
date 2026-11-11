@@ -44,10 +44,13 @@ public:
     enum class PipelineType 
     {
         Graphics,
-        Compute
+        Compute,
+        PATH_TRACING
     };
 
     void drawFrame(PipelineType type);
+
+    void executePathTracing();
 
     void update(Scene& scene);
 
@@ -69,19 +72,22 @@ private:
     vk::PresentModeKHR     swapPresentMode_;
     std::vector<vk::raii::ImageView> swapChainImageViews_;
     std::vector<vk::raii::ImageView> storageImageViews_;
-    
-    vk::raii::PipelineLayout graphicsPipelineLayout_ = nullptr;
-    vk::raii::Pipeline graphicsPipeline_ = nullptr;
-    vk::raii::PipelineLayout computePipelineLayout_ = nullptr;
-    vk::raii::Pipeline computePipeline_ = nullptr;
 
-    vk::raii::DescriptorSetLayout descriptorSetLayout0_ = nullptr; //static
-    vk::raii::DescriptorSetLayout descriptorSetLayout1_ = nullptr; //dynamic
-    std::vector<vk::raii::DescriptorSetLayout> descriptorSetLayoutsRAII_;
-    std::vector<vk::DescriptorSetLayout> descriptorSetLayouts_;
+    vk::raii::PipelineLayout pathTracingPipelineLayout_ = nullptr;
+    vk::raii::Pipeline pathTracingPipeline_ = nullptr;
+
+    vk::raii::PipelineLayout postprocessingPipelineLayout_ = nullptr;
+    vk::raii::Pipeline postprocessingPipeline_ = nullptr;
+
+    std::vector<vk::raii::DescriptorSetLayout> pathTracingDescriptorSetLayoutsRAII_;
+    std::vector<vk::DescriptorSetLayout> pathTracingDescriptorSetLayouts_;
+
+    std::vector<vk::raii::DescriptorSetLayout> postprocessingDescriptorSetLayoutsRAII_;
+    std::vector<vk::DescriptorSetLayout> postprocessingDescriptorSetLayouts_;
 
     vk::raii::DescriptorPool descriptorPool_ = nullptr;
-    std::vector<vk::raii::DescriptorSets> descriptorSets_; //0 - static, 1 - dynamic
+    std::vector<vk::raii::DescriptorSets> pathTracingDescriptorSets_; //0 - static, 1 - dynamic
+    std::vector<vk::raii::DescriptorSets> postprocessingDescriptorSets_; //0 - static, 1 - dynamic
 
     uint32_t queueIndex_ = ~0u;
     vk::raii::CommandPool commandPool_ = nullptr;
@@ -91,6 +97,8 @@ private:
     std::vector<vk::raii::Semaphore> renderFinishedSemaphores_;
     std::vector<vk::raii::Fence>     inFlightFences_;
     uint32_t frameIndex = 0;
+    uint32_t currentSample = 0;
+    bool needClearImage = true;
 
     std::vector<const char*> requiredDeviceExtensions_ = 
     {
@@ -105,9 +113,9 @@ private:
     //#      THERE ARE SCENE DEPENDENT OBJECTS BELOW      #
     //#####################################################
 
-    //###################################################
-    //#      ALLOCATED BUFFERS(VERTICES, INDICES)       #
-    //###################################################
+    //###########################################################
+    //#      ALLOCATED BUFFERS(VERTICES, INDICES, IMAGES)       #
+    //###########################################################
     std::vector<vk::raii::Buffer> vertexBuffers_;
     std::vector<vk::raii::DeviceMemory> vertexDeviceMemories_;
     std::vector<vk::raii::Buffer> indexBuffers_;
@@ -124,7 +132,11 @@ private:
 
     vk::raii::Buffer mtlsBuffer_ = nullptr;
     vk::raii::DeviceMemory mtlsMemory_ = nullptr;
-    
+
+    vk::raii::Image accumulationImage_ = nullptr;
+    vk::raii::ImageView accumulationImageView_ = nullptr;
+    vk::raii::DeviceMemory accumulationImageDeviceMemory_ = nullptr;
+
     //####################
     //#       BLAS       #
     //####################
@@ -153,7 +165,7 @@ private:
     std::vector<vk::raii::ImageView> imageViews_;
     std::vector<vk::raii::Sampler> samplers_;
 
-    Camera camera;
+    PushData pushData;
 
     static std::vector<char> readFile(const std::string& filename) 
     {
@@ -188,17 +200,19 @@ private:
     vk::SurfaceFormatKHR chooseSwapSurfaceFormat(const std::vector<vk::SurfaceFormatKHR>& availableFormats);
     vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const &availablePresentModes);
     vk::Extent2D chooseSwapExtent(vk::SurfaceCapabilitiesKHR const &capabilities);
-    void createImageViews();
+    void createPresentImageViews();
     void createStorageImageViews();
     void createGraphicsPipeline();
-    void createComputePipeline();
+    void createPathTracingPipeline();
+    void createPostprocessingPipeline();
     [[nodiscard]] vk::raii::ShaderModule createShaderModule(const std::vector<char>& code) const;
-    void createDescriptorSets();
+    void createPathTracingDescriptorSets();
     void createCommandPool();
     void createCommandBuffers();
     void createSyncObjects();
     void recordGraphicsPipelineCommandBuffer(uint32_t imageIndex);
     void recordComputePipelineCommandBuffer(uint32_t imageIndex);
+    void recordPathTracingAndPostprocessingPipelineCommandBuffer(uint32_t imageIndex);
     void transition_image_layout(
             uint32_t                imageIndex,
             vk::ImageLayout         old_layout,
@@ -240,9 +254,21 @@ private:
         vk::raii::Buffer& buffer, 
         vk::raii::DeviceMemory& bufferMemory);
 
+    void createImage(
+        uint32_t width, 
+        uint32_t height, 
+        vk::Format format, 
+        vk::ImageTiling tiling, 
+        vk::ImageUsageFlags usage, 
+        vk::MemoryPropertyFlags properties, 
+        vk::raii::Image& image, 
+        vk::raii::DeviceMemory& imageMemory,
+        vk::raii::ImageView& imageView);
+
     void createTLAS();
 
     void createBLASes();
 
     void createSceneObjects();
+
 };

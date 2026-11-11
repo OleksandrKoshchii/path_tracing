@@ -146,10 +146,8 @@ void VulkanContext::allocateResourceBuffers()
 
 vk::Filter getVkFilter(int gltfFilter) {
     switch (gltfFilter) {
-        case 9728: return vk::Filter::eNearest; // NEAREST
-        case 9729: return vk::Filter::eLinear;  // LINEAR
-        // Для minFilter могут прийти варианты с MIP-маппингом (например, NEAREST_MIPMAP_NEAREST)
-        // Но базовый фильтр текстуры все равно остается Nearest или Linear
+        case 9728: return vk::Filter::eNearest;
+        case 9729: return vk::Filter::eLinear;
         case 9984: case 9985: return vk::Filter::eNearest;
         case 9986: case 9987: return vk::Filter::eLinear;
         default: return vk::Filter::eLinear;
@@ -317,9 +315,9 @@ void VulkanContext::uploadModels(std::string& filename)
 
         vk::BufferImageCopy region
         {
-            .bufferOffset = 0,      // Смещение в байтах от начала буфера (у нас 0)
-            .bufferRowLength = 0,   // Выравнивание строк (0 означает, что пиксели упакованы плотно, без паддингов)
-            .bufferImageHeight = 0, // Выравнивание по высоте (0 — плотная упаковка)
+            .bufferOffset = 0,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
     
             .imageSubresource = vk::ImageSubresourceLayers
             {
@@ -399,9 +397,9 @@ void VulkanContext::uploadModels(std::string& filename)
         vk::SamplerCreateInfo samplerInfo
         {
             .flags        = {},
-            .magFilter    = vk::Filter::eNearest,//getVkFilter(gltfSampler.mag_filter),
-            .minFilter    = vk::Filter::eNearest,//getVkFilter(gltfSampler.min_filter),
-            .mipmapMode   = vk::SamplerMipmapMode::eNearest,//getVkMipmapMode(gltfSampler.min_filter),
+            .magFilter    = getVkFilter(gltfSampler.mag_filter),
+            .minFilter    = getVkFilter(gltfSampler.min_filter),
+            .mipmapMode   = getVkMipmapMode(gltfSampler.min_filter),
             .addressModeU = getVkAddressMode(gltfSampler.wrap_s),
             .addressModeV = getVkAddressMode(gltfSampler.wrap_t),
             .addressModeW = vk::SamplerAddressMode::eRepeat,
@@ -461,18 +459,25 @@ void VulkanContext::uploadModels(std::string& filename)
                 else
                 {
                     MaterialPBR newMaterial{};
+
+                    newMaterial.emissive.x = primitive.material->emissive_factor[0];
+                    newMaterial.emissive.y = primitive.material->emissive_factor[1];
+                    newMaterial.emissive.z = primitive.material->emissive_factor[2];
+                    newMaterial.emissive.w = primitive.material->emissive_strength.emissive_strength;
+
+
                     if (primitive.material->has_pbr_metallic_roughness) 
                     {
                         auto& pbr = primitive.material->pbr_metallic_roughness;
                         newMaterial.albedo = glm::vec3(pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]);
                         newMaterial.roughness = pbr.roughness_factor;
                         newMaterial.metallic  = pbr.metallic_factor;
-                            if (pbr.base_color_texture.texture != nullptr) 
-                            {
-                                cgltf_texture* texture = pbr.base_color_texture.texture;
+                        if (pbr.base_color_texture.texture != nullptr) 
+                        {
+                            cgltf_texture* texture = pbr.base_color_texture.texture;
         
-                                if (texture->image != nullptr) {
-
+                            if (texture->image != nullptr) 
+                            {
                                 uint32_t imageIndex = imageVectorOffset + static_cast<uint32_t>(texture->image - data->images);
             
                                 newMaterial.albedoTexID = imageIndex;
@@ -480,7 +485,9 @@ void VulkanContext::uploadModels(std::string& filename)
                                 uint32_t samplerIndex = samplerVectorOffset + static_cast<uint32_t>(texture->sampler - data->samplers);
 
                                 newMaterial.albedoSamplerID = samplerIndex;
-                            } else {
+                            }
+                            else 
+                            {
                                 newMaterial.albedoTexID = 0xFFFFFFFF;
                             }
                         } 
@@ -488,6 +495,54 @@ void VulkanContext::uploadModels(std::string& filename)
                         {
                             newMaterial.albedoTexID = 0xFFFFFFFF;
                         }
+
+                        if (pbr.metallic_roughness_texture.texture != nullptr) 
+                        {
+                            cgltf_texture* texture = pbr.metallic_roughness_texture.texture;
+        
+                            if (texture->image != nullptr) 
+                            {
+                                uint32_t imageIndex = imageVectorOffset + static_cast<uint32_t>(texture->image - data->images);
+            
+                                newMaterial.metallicRoughnessTexID = imageIndex;
+
+                                uint32_t samplerIndex = samplerVectorOffset + static_cast<uint32_t>(texture->sampler - data->samplers);
+
+                                newMaterial.metallicRoughnessSamplerID = samplerIndex;
+                            }
+                            else 
+                            {
+                                newMaterial.metallicRoughnessTexID = 0xFFFFFFFF;
+                            }
+                        } 
+                        else 
+                        {
+                            newMaterial.metallicRoughnessTexID = 0xFFFFFFFF;
+                        }
+                    }
+
+                    if(primitive.material->normal_texture.texture != nullptr)
+                    {
+                        cgltf_texture* texture = primitive.material->normal_texture.texture;
+        
+                        if (texture->image != nullptr) 
+                            {
+                                uint32_t imageIndex = imageVectorOffset + static_cast<uint32_t>(texture->image - data->images);
+            
+                                newMaterial.normalTexID = imageIndex;
+
+                                uint32_t samplerIndex = samplerVectorOffset + static_cast<uint32_t>(texture->sampler - data->samplers);
+
+                                newMaterial.normalSamplerID = samplerIndex;
+                            }
+                            else 
+                            {
+                                newMaterial.normalTexID = 0xFFFFFFFF;
+                            }                       
+                    }
+                    else
+                    {
+                        newMaterial.normalTexID = 0xFFFFFFFF;
                     }
                     
                     assetManager_.addMaterialPBR(newMaterial, matName, resultID);

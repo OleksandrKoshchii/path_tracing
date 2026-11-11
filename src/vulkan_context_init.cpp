@@ -8,28 +8,72 @@ VulkanContext::VulkanContext(GLFWwindow* window, AssetManager &assetManager) : w
     pickPhysicalDevice();
     createLogicalDevice();
     createSwapChain();
-    createImageViews();
+    createPresentImageViews();
     createStorageImageViews();
-    createGraphicsPipeline();
-    createComputePipeline();
+
+    //createGraphicsPipeline();
+    createPathTracingPipeline();
     createCommandPool();
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR32G32B32A32Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        accumulationImage_,
+        accumulationImageDeviceMemory_,
+        accumulationImageView_);
+
+    auto cmd = beginSingleTimeCommands();
+    vk::ImageMemoryBarrier2 barrier = 
+    {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = accumulationImage_,
+	    .subresourceRange    = 
+        {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1}
+    };
+	vk::DependencyInfo dependency_info = 
+    {
+	    .dependencyFlags         = {},
+	    .imageMemoryBarrierCount = 1,
+	    .pImageMemoryBarriers    = &barrier
+    };
+    cmd.pipelineBarrier2(dependency_info);
+
+    endSingleTimeCommands(cmd);
+
     createCommandBuffers();
     std::vector<std::string> modelNames;
 
     modelNames.emplace_back("assets/base.glb");
-    modelNames.emplace_back("assets/sphere.glb");
     modelNames.emplace_back("assets/doom.glb");
     uploadAllModels(modelNames);
     
 
-    camera.height = HEIGHT;
-    camera.width  = WIDTH;
+    pushData.height = HEIGHT;
+    pushData.width  = WIDTH;
+    pushData.sampleIndex = 0;
 
 
     createBLASes();
     createSceneObjects();
     createTLAS();
-    createDescriptorSets();
+    createPostprocessingPipeline();
+    createPathTracingDescriptorSets();
     createSyncObjects();
 }
 
@@ -345,6 +389,8 @@ void VulkanContext::createLogicalDevice()
                     }},                                   // vk::PhysicalDeviceFeatures2 (empty for now)
         {.shaderDrawParameters = true},        // Enable shader draw parameters from Vulkan 1.1
         {
+            .shaderSampledImageArrayNonUniformIndexing = true,
+            .descriptorBindingSampledImageUpdateAfterBind = true,
             .descriptorBindingPartiallyBound = true,
             .descriptorBindingVariableDescriptorCount = true,
             .runtimeDescriptorArray = true, 
@@ -386,18 +432,20 @@ void VulkanContext::createSwapChain()
 
     swapChainExtent_ = chooseSwapExtent(surfaceCapabilities);
 
-    vk::SwapchainCreateInfoKHR swapChainCreateInfo{.surface          = *surface_,
-                                           .minImageCount    = minImageCount,
-                                           .imageFormat      = swapChainSurfaceFormat_.format,
-                                           .imageColorSpace  = swapChainSurfaceFormat_.colorSpace,
-                                           .imageExtent      = swapChainExtent_,
-                                           .imageArrayLayers = 1,
-                                           .imageUsage       = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eStorage,
-                                           .imageSharingMode = vk::SharingMode::eExclusive,
-                                           .preTransform     = surfaceCapabilities.currentTransform,
-                                           .compositeAlpha   = vk::CompositeAlphaFlagBitsKHR::eOpaque,
-                                           .presentMode      = swapPresentMode_,
-                                           .clipped          = true
+    vk::SwapchainCreateInfoKHR swapChainCreateInfo
+    {                                       
+        .surface          = *surface_,
+        .minImageCount    = minImageCount,
+        .imageFormat      = swapChainSurfaceFormat_.format,
+        .imageColorSpace  = swapChainSurfaceFormat_.colorSpace,
+        .imageExtent      = swapChainExtent_,
+        .imageArrayLayers = 1,
+        .imageUsage       = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eStorage,
+        .imageSharingMode = vk::SharingMode::eExclusive,
+        .preTransform     = surfaceCapabilities.currentTransform,
+        .compositeAlpha   = vk::CompositeAlphaFlagBitsKHR::eOpaque,
+        .presentMode      = swapPresentMode_,
+        .clipped          = true
     };
 
     swapChain_       = vk::raii::SwapchainKHR( logicalDevice_, swapChainCreateInfo );
@@ -450,7 +498,7 @@ vk::Extent2D VulkanContext::chooseSwapExtent(vk::SurfaceCapabilitiesKHR const &c
     };
 }
 
-void VulkanContext::createImageViews()
+void VulkanContext::createPresentImageViews()
 {
     assert(swapChainImageViews_.empty());
 
@@ -491,7 +539,7 @@ void VulkanContext::createStorageImageViews()
     }
 }
 
-void VulkanContext::createGraphicsPipeline() 
+/*void VulkanContext::createGraphicsPipeline() 
 {
     auto shaderModule = createShaderModule(readFile("shader.spv"));
 
@@ -502,10 +550,10 @@ void VulkanContext::createGraphicsPipeline()
         .pName = "vertMain" 
     };
 
-        /*pSpecializationInfo, which we won’t be using here, but is worth discussing. 
-        It allows you to specify values for shader constants. 
-        You can use a single shader module where its behavior can be configured in pipeline creation by specifying different values for the constants used in it. 
-        This is more efficient than configuring the shader using variables at render time, because the compiler can do optimizations like eliminating if statements that depend on these values.*/
+        //pSpecializationInfo, which we won’t be using here, but is worth discussing. 
+        //It allows you to specify values for shader constants. 
+        //You can use a single shader module where its behavior can be configured in pipeline creation by specifying different values for the constants used in it. 
+        //This is more efficient than configuring the shader using variables at render time, because the compiler can do optimizations like eliminating if statements that depend on these values.
 
     vk::PipelineShaderStageCreateInfo fragShaderStageInfo
     { 
@@ -634,11 +682,11 @@ void VulkanContext::createGraphicsPipeline()
         nullptr, 
         pipelineCreateInfoChain.get<vk::GraphicsPipelineCreateInfo>()
     );
-}
+}*/
 
-void VulkanContext::createComputePipeline()
+void VulkanContext::createPathTracingPipeline()
 {
-    auto shaderModule = createShaderModule(readFile("path_tracing_main.spv")); 
+    vk::raii::ShaderModule shaderModule = createShaderModule(readFile("path_tracing_main.spv")); 
 
     vk::PipelineShaderStageCreateInfo computeShaderStageInfo
     {
@@ -648,7 +696,7 @@ void VulkanContext::createComputePipeline()
     };
 
     std::vector<vk::DescriptorSetLayoutBinding> staticBindings;
-    staticBindings.reserve(6);
+    staticBindings.reserve(7);
     
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 0,
@@ -658,7 +706,7 @@ void VulkanContext::createComputePipeline()
     });
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 1,
-        .descriptorType     = vk::DescriptorType::eStorageBuffer,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
         .descriptorCount    = 1,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });
@@ -674,16 +722,22 @@ void VulkanContext::createComputePipeline()
         .descriptorCount    = 1,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });
-    
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 4,
+        .descriptorType     = vk::DescriptorType::eStorageBuffer,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });
+    
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 5,
         .descriptorType     = vk::DescriptorType::eSampler,
         .descriptorCount    = 64,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });
 
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
-        .binding            = 5,
+        .binding            = 6,
         .descriptorType     = vk::DescriptorType::eSampledImage,
         .descriptorCount    = 1024,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
@@ -703,8 +757,9 @@ void VulkanContext::createComputePipeline()
         {}, // binding 1
         {}, // binding 2
         {}, // binding 3
+        {},
         vk::DescriptorBindingFlagBits::ePartiallyBound, // binding 4 (Samplers)
-        vk::DescriptorBindingFlagBits::ePartiallyBound | vk::DescriptorBindingFlagBits::eVariableDescriptorCount // binding 5 (Images)
+        vk::DescriptorBindingFlagBits::ePartiallyBound | vk::DescriptorBindingFlagBits::eVariableDescriptorCount, // binding 5 (Images)
     };
 
     vk::DescriptorSetLayoutBindingFlagsCreateInfo staticBindingFlagsInfo
@@ -726,45 +781,45 @@ void VulkanContext::createComputePipeline()
         .pBindings    = dynamicBindings.data()
     };
 
-    descriptorSetLayoutsRAII_.clear(); 
-    descriptorSetLayoutsRAII_.reserve(2);
+    pathTracingDescriptorSetLayoutsRAII_.clear(); 
+    pathTracingDescriptorSetLayoutsRAII_.reserve(2);
 
-    descriptorSetLayoutsRAII_.emplace_back(vk::raii::DescriptorSetLayout(logicalDevice_, staticLayoutInfo));
-    descriptorSetLayoutsRAII_.emplace_back(vk::raii::DescriptorSetLayout(logicalDevice_, dynamicLayoutInfo));
+    pathTracingDescriptorSetLayoutsRAII_.emplace_back(vk::raii::DescriptorSetLayout(logicalDevice_, staticLayoutInfo));
+    pathTracingDescriptorSetLayoutsRAII_.emplace_back(vk::raii::DescriptorSetLayout(logicalDevice_, dynamicLayoutInfo));
 
-    descriptorSetLayouts_.clear();
-    descriptorSetLayouts_.reserve(descriptorSetLayoutsRAII_.size());
+    pathTracingDescriptorSetLayouts_.clear();
+    pathTracingDescriptorSetLayouts_.reserve(pathTracingDescriptorSetLayoutsRAII_.size());
 
-    for (auto const& layoutRAII : descriptorSetLayoutsRAII_)
+    for (auto const& layoutRAII : pathTracingDescriptorSetLayoutsRAII_)
     {
-        descriptorSetLayouts_.push_back(*layoutRAII);
+        pathTracingDescriptorSetLayouts_.push_back(*layoutRAII);
     }
 
     vk::PushConstantRange pushConstantsRange
     {
         .stageFlags = vk::ShaderStageFlagBits::eCompute,
         .offset     = 0,
-        .size       = sizeof(Camera) 
+        .size       = sizeof(PushData) 
     };
 
-    vk::PipelineLayoutCreateInfo computePipelineLayoutInfo
+    vk::PipelineLayoutCreateInfo pathTracingPipelineLayoutInfo
     {
         .setLayoutCount         = 2,
-        .pSetLayouts            = descriptorSetLayouts_.data(), 
+        .pSetLayouts            = pathTracingDescriptorSetLayouts_.data(), 
         .pushConstantRangeCount = 1,
         .pPushConstantRanges    = &pushConstantsRange
     };
 
-    computePipelineLayout_ = vk::raii::PipelineLayout(logicalDevice_, computePipelineLayoutInfo); 
+    pathTracingPipelineLayout_ = vk::raii::PipelineLayout(logicalDevice_, pathTracingPipelineLayoutInfo); 
 
     vk::ComputePipelineCreateInfo computePipelineCreateInfo = 
     {
         .flags               = {},
         .stage               = computeShaderStageInfo,
-        .layout              = *computePipelineLayout_,
+        .layout              = *pathTracingPipelineLayout_,
     };
 
-    computePipeline_ = vk::raii::Pipeline
+    pathTracingPipeline_ = vk::raii::Pipeline
     (
         logicalDevice_,
         nullptr, 
@@ -772,6 +827,104 @@ void VulkanContext::createComputePipeline()
     );
 }
 
+void VulkanContext::createPostprocessingPipeline()
+{
+    vk::raii::ShaderModule shaderModule = createShaderModule(readFile("path_tracing_postprocessing.spv")); 
+
+    vk::PipelineShaderStageCreateInfo computeShaderStageInfo
+    {
+        .stage = vk::ShaderStageFlagBits::eCompute, 
+        .module = shaderModule,  
+        .pName = "main" 
+    };
+
+    std::vector<vk::DescriptorSetLayoutBinding> staticBindings;
+    staticBindings.reserve(1);
+    
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 0,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });
+
+    std::vector<vk::DescriptorSetLayoutBinding> dynamicBindings;
+    dynamicBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 0,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });
+
+    std::vector<vk::DescriptorBindingFlags> staticBindingFlags = 
+    {
+        {}
+    };
+
+    vk::DescriptorSetLayoutBindingFlagsCreateInfo staticBindingFlagsInfo
+    {
+        .bindingCount = static_cast<uint32_t>(staticBindingFlags.size()),
+        .pBindingFlags = staticBindingFlags.data()
+    };
+
+    vk::DescriptorSetLayoutCreateInfo staticLayoutInfo
+    {
+        .pNext        = &staticBindingFlagsInfo,
+        .bindingCount = static_cast<uint32_t>(staticBindings.size()),
+        .pBindings    = staticBindings.data()
+    };
+
+    vk::DescriptorSetLayoutCreateInfo dynamicLayoutInfo
+    {
+        .bindingCount = static_cast<uint32_t>(dynamicBindings.size()),
+        .pBindings    = dynamicBindings.data()
+    };
+
+    postprocessingDescriptorSetLayoutsRAII_.clear(); 
+    postprocessingDescriptorSetLayoutsRAII_.reserve(2);
+
+    postprocessingDescriptorSetLayoutsRAII_.emplace_back(vk::raii::DescriptorSetLayout(logicalDevice_, staticLayoutInfo));
+    postprocessingDescriptorSetLayoutsRAII_.emplace_back(vk::raii::DescriptorSetLayout(logicalDevice_, dynamicLayoutInfo));
+
+    postprocessingDescriptorSetLayouts_.clear();
+    postprocessingDescriptorSetLayouts_.reserve(postprocessingDescriptorSetLayoutsRAII_.size());
+
+    for (auto const& layoutRAII : postprocessingDescriptorSetLayoutsRAII_)
+    {
+        postprocessingDescriptorSetLayouts_.push_back(*layoutRAII);
+    }
+
+    vk::PushConstantRange pushConstantsRange
+    {
+        .stageFlags = vk::ShaderStageFlagBits::eCompute,
+        .offset     = 0,
+        .size       = sizeof(uint32_t) 
+    };
+
+    vk::PipelineLayoutCreateInfo postprocessingPipelineLayoutInfo
+    {
+        .setLayoutCount         = 2,
+        .pSetLayouts            = postprocessingDescriptorSetLayouts_.data(), 
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges    = &pushConstantsRange
+    };
+
+    postprocessingPipelineLayout_ = vk::raii::PipelineLayout(logicalDevice_, postprocessingPipelineLayoutInfo); 
+
+    vk::ComputePipelineCreateInfo postprocessingPipelineCreateInfo = 
+    {
+        .flags               = {},
+        .stage               = computeShaderStageInfo,
+        .layout              = *postprocessingPipelineLayout_,
+    };
+
+    postprocessingPipeline_ = vk::raii::Pipeline
+    (
+        logicalDevice_,
+        nullptr, 
+        postprocessingPipelineCreateInfo
+    );
+}
 
 [[nodiscard]] vk::raii::ShaderModule VulkanContext::createShaderModule(const std::vector<char>& code) const
 {
@@ -786,7 +939,7 @@ void VulkanContext::createComputePipeline()
     return shaderModule;
 }
 
-void VulkanContext::createDescriptorSets()
+void VulkanContext::createPathTracingDescriptorSets()
 {
     uint32_t maxBindlessTextures = 1024;
     uint32_t maxBindlessSamplers = 64;
@@ -802,7 +955,7 @@ void VulkanContext::createDescriptorSets()
         vk::DescriptorPoolSize
         {
             .type            = vk::DescriptorType::eStorageImage,
-            .descriptorCount = 3
+            .descriptorCount = 8 //(3 swapchain + 1 accumulation) * 2(path_tracing + postprocessing)
         }  
     );
 
@@ -845,7 +998,7 @@ void VulkanContext::createDescriptorSets()
     vk::DescriptorPoolCreateInfo poolInfo
     {
         .flags         = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-        .maxSets       = 4,
+        .maxSets       = 8, //4 path tracing, 4 postprocessing
         .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
         .pPoolSizes    = poolSizes.data()
     };
@@ -859,25 +1012,45 @@ void VulkanContext::createDescriptorSets()
         .pDescriptorCounts  = variableCounts
     };
 
-    std::vector<vk::DescriptorSetLayout> staticLayouts(1, *descriptorSetLayoutsRAII_[0]); //static
-    vk::DescriptorSetAllocateInfo allocInfoStatic
+    std::vector<vk::DescriptorSetLayout> pathTracingStaticLayouts(1, *pathTracingDescriptorSetLayoutsRAII_[0]); //static PT
+    vk::DescriptorSetAllocateInfo pathTracingAllocInfoStatic
     {
         .pNext = &variableCountAllocInfo,
         .descriptorPool     = *descriptorPool_,
         .descriptorSetCount = 1,
-        .pSetLayouts        = staticLayouts.data()
+        .pSetLayouts        = pathTracingStaticLayouts.data()
     };
 
-    std::vector<vk::DescriptorSetLayout> dynamicLayouts(3, *descriptorSetLayoutsRAII_[1]); //dynamic
-    vk::DescriptorSetAllocateInfo allocInfoDynamic
+    std::vector<vk::DescriptorSetLayout> pathTracingDynamicLayouts(3, *pathTracingDescriptorSetLayoutsRAII_[1]); //dynamic PT
+    vk::DescriptorSetAllocateInfo pathTracingAllocInfoDynamic
     {
         .descriptorPool     = *descriptorPool_,
         .descriptorSetCount = 3,
-        .pSetLayouts        = dynamicLayouts.data()
+        .pSetLayouts        = pathTracingDynamicLayouts.data()
     };
 
-    descriptorSets_.emplace_back(vk::raii::DescriptorSets(logicalDevice_, allocInfoStatic));
-    descriptorSets_.emplace_back(vk::raii::DescriptorSets(logicalDevice_, allocInfoDynamic));
+    std::vector<vk::DescriptorSetLayout> postprocessingStaticLayouts(1, *postprocessingDescriptorSetLayoutsRAII_[0]); //static PP
+    vk::DescriptorSetAllocateInfo postprocessingAllocInfoStatic
+    {
+        .pNext = nullptr,
+        .descriptorPool     = *descriptorPool_,
+        .descriptorSetCount = 1,
+        .pSetLayouts        = postprocessingStaticLayouts.data()
+    };
+
+    std::vector<vk::DescriptorSetLayout> postprocessingDynamicLayouts(3, *postprocessingDescriptorSetLayoutsRAII_[1]); //dynamic PP
+    vk::DescriptorSetAllocateInfo postprocessingAllocInfoDynamic
+    {
+        .pNext = nullptr,
+        .descriptorPool     = *descriptorPool_,
+        .descriptorSetCount = 3,
+        .pSetLayouts        = postprocessingDynamicLayouts.data()
+    };
+
+    pathTracingDescriptorSets_.emplace_back(vk::raii::DescriptorSets(logicalDevice_, pathTracingAllocInfoStatic));
+    pathTracingDescriptorSets_.emplace_back(vk::raii::DescriptorSets(logicalDevice_, pathTracingAllocInfoDynamic));
+    postprocessingDescriptorSets_.emplace_back(vk::raii::DescriptorSets(logicalDevice_, postprocessingAllocInfoStatic));
+    postprocessingDescriptorSets_.emplace_back(vk::raii::DescriptorSets(logicalDevice_, postprocessingAllocInfoDynamic));
 
     std::vector<vk::WriteDescriptorSet> writes;
 
@@ -889,11 +1062,29 @@ void VulkanContext::createDescriptorSets()
     writes.emplace_back(vk::WriteDescriptorSet
         {
             .pNext           = &asInfo,
-            .dstSet          = *descriptorSets_[0][0],
+            .dstSet          = *pathTracingDescriptorSets_[0][0],
             .dstBinding      = 0,
             .dstArrayElement = 0,
             .descriptorCount = 1,
             .descriptorType  = vk::DescriptorType::eAccelerationStructureKHR
+        }
+    );
+
+    vk::DescriptorImageInfo accumulationImageInfo
+    {
+        .sampler     = nullptr,
+        .imageView   = *accumulationImageView_,
+        .imageLayout = vk::ImageLayout::eGeneral
+    };
+
+    writes.emplace_back(vk::WriteDescriptorSet 
+        {
+            .dstSet          = *pathTracingDescriptorSets_[0][0],
+            .dstBinding      = 1,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType  = vk::DescriptorType::eStorageImage,
+            .pImageInfo      = &accumulationImageInfo
         }
     );
 
@@ -906,8 +1097,8 @@ void VulkanContext::createDescriptorSets()
 
     writes.emplace_back(vk::WriteDescriptorSet
         {
-            .dstSet          = *descriptorSets_[0][0],
-            .dstBinding      = 1,
+            .dstSet          = *pathTracingDescriptorSets_[0][0],
+            .dstBinding      = 2,
             .dstArrayElement = 0,
             .descriptorCount = 1,
             .descriptorType  = vk::DescriptorType::eStorageBuffer,
@@ -924,8 +1115,8 @@ void VulkanContext::createDescriptorSets()
 
     writes.emplace_back(vk::WriteDescriptorSet
         {
-            .dstSet          = *descriptorSets_[0][0],
-            .dstBinding      = 2,
+            .dstSet          = *pathTracingDescriptorSets_[0][0],
+            .dstBinding      = 3,
             .dstArrayElement = 0,
             .descriptorCount = 1,
             .descriptorType  = vk::DescriptorType::eStorageBuffer,
@@ -942,14 +1133,15 @@ void VulkanContext::createDescriptorSets()
 
     writes.emplace_back(vk::WriteDescriptorSet
         {
-            .dstSet          = *descriptorSets_[0][0],
-            .dstBinding      = 3,
+            .dstSet          = *pathTracingDescriptorSets_[0][0],
+            .dstBinding      = 4,
             .dstArrayElement = 0,
             .descriptorCount = 1,
             .descriptorType  = vk::DescriptorType::eStorageBuffer,
             .pBufferInfo     = &materialsBufferInfo
         }
     );
+
 
     std::vector<vk::DescriptorImageInfo> bindlessImageInfos;
     bindlessImageInfos.reserve(imageViews_.size());
@@ -968,8 +1160,8 @@ void VulkanContext::createDescriptorSets()
     {
         writes.emplace_back(vk::WriteDescriptorSet
             {
-            .dstSet          = *descriptorSets_[0][0],
-            .dstBinding      = 5,
+            .dstSet          = *pathTracingDescriptorSets_[0][0],
+            .dstBinding      = 6,
             .dstArrayElement = 0,
             .descriptorCount = static_cast<uint32_t>(bindlessImageInfos.size()),
             .descriptorType  = vk::DescriptorType::eSampledImage,
@@ -994,8 +1186,8 @@ void VulkanContext::createDescriptorSets()
     {
         writes.emplace_back(vk::WriteDescriptorSet
             {
-            .dstSet          = *descriptorSets_[0][0],
-            .dstBinding      = 4,
+            .dstSet          = *pathTracingDescriptorSets_[0][0],
+            .dstBinding      = 5,
             .dstArrayElement = 0,
             .descriptorCount = static_cast<uint32_t>(bindlessSamplerInfos.size()),
             .descriptorType  = vk::DescriptorType::eSampler,
@@ -1005,7 +1197,7 @@ void VulkanContext::createDescriptorSets()
     }
 
     std::vector<vk::DescriptorImageInfo> imageInfos;
-    imageInfos.reserve(3);
+    imageInfos.reserve(4);
 
     for (uint32_t i = 0; i < 3; ++i) 
     {
@@ -1019,7 +1211,18 @@ void VulkanContext::createDescriptorSets()
 
         writes.emplace_back(vk::WriteDescriptorSet 
             {
-                .dstSet          = *descriptorSets_[1][i],
+                .dstSet          = *pathTracingDescriptorSets_[1][i],
+                .dstBinding      = 0,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType  = vk::DescriptorType::eStorageImage,
+                .pImageInfo      = &imageInfos.back()
+            }
+        );
+
+        writes.emplace_back(vk::WriteDescriptorSet 
+            {
+                .dstSet          = *postprocessingDescriptorSets_[1][i],
                 .dstBinding      = 0,
                 .dstArrayElement = 0,
                 .descriptorCount = 1,
@@ -1029,10 +1232,31 @@ void VulkanContext::createDescriptorSets()
         );
     }
 
+    imageInfos.emplace_back(vk::DescriptorImageInfo
+        {
+            .sampler     = nullptr,
+            .imageView   = *accumulationImageView_,
+            .imageLayout = vk::ImageLayout::eGeneral
+        }
+    );
+
+    writes.emplace_back(vk::WriteDescriptorSet 
+        {
+            .dstSet          = *postprocessingDescriptorSets_[0][0],
+            .dstBinding      = 0,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType  = vk::DescriptorType::eStorageImage,
+            .pImageInfo      = &imageInfos.back()
+        }
+    );
+
     logicalDevice_.updateDescriptorSets(writes, nullptr);
 
     std::cout << "DescriptorSetsCreated!!!\n";
 }
+
+
 
 void VulkanContext::createCommandPool()
 {
