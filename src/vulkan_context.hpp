@@ -13,6 +13,8 @@
 #include <cmath>
 #include <unordered_map>
 #include <glm/gtc/matrix_transform.hpp>
+#include <cgltf.h>
+#include <stb_image.h>
 
 #include "constants.hpp"
 #include "geometry/vk_context_scene_object.hpp"
@@ -22,8 +24,6 @@
 #include "geometry/vertex.hpp"
 #include "texture.hpp"
 #include "nrd_denoiser.hpp"
-#include "external/cgltf.h"
-#include "external/stb_image.h"
 
 
 #ifdef NDEBUG

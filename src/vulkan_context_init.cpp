@@ -48,8 +48,8 @@ VulkanContext::VulkanContext(GLFWwindow* window, AssetManager &assetManager) : w
     .height           = HEIGHT,
     .framesInFlight   = MAX_FRAMES_IN_FLIGHT
 };
-activeDenoiser_ = std::make_unique<NrdDenoiser>(NrdAlgorithm::Reblur);
-activeDenoiser_->initialize(nrdInitCtx);
+//activeDenoiser_ = std::make_unique<NrdDenoiser>(NrdAlgorithm::Reblur);
+//activeDenoiser_->initialize(nrdInitCtx);
 
 
 }
@@ -667,7 +667,7 @@ void VulkanContext::createStorageImageViews()
 
 void VulkanContext::createPathTracingPipeline()
 {
-    vk::raii::ShaderModule shaderModule = createShaderModule(readFile("path_tracing_main.spv")); 
+    vk::raii::ShaderModule shaderModule = createShaderModule(readFile(std::string(SHADERS_PATH) + "path_tracing_main.spv")); 
 
     vk::PipelineShaderStageCreateInfo computeShaderStageInfo
     {
@@ -861,7 +861,7 @@ void VulkanContext::createPathTracingPipeline()
 
 void VulkanContext::createPostprocessingPipeline()
 {
-    vk::raii::ShaderModule shaderModule = createShaderModule(readFile("path_tracing_postprocessing.spv")); 
+    vk::raii::ShaderModule shaderModule = createShaderModule(readFile(std::string(SHADERS_PATH) + "path_tracing_postprocessing.spv")); 
 
     vk::PipelineShaderStageCreateInfo computeShaderStageInfo
     {

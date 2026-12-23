@@ -1,0 +1,50 @@
+# Blender 5.2.3 LTS MTL File: '41.blend'
+# www.blender.org
+
+newmtl body
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd D:/3d works/doomguy/textures1/body_Base_color.png
+map_Ns D:/3d works/doomguy/textures1/body_Roughness.png
+map_refl D:/3d works/doomguy/textures1/body_Metallic.png
+map_Bump -bm 1.000000 D:/3d works/doomguy/textures1/body_Normal.png
+
+newmtl head.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd D:/3d works/doomguy/textures1/head_Base_color.png
+map_Ns D:/3d works/doomguy/textures1/head_Roughness.png
+map_refl D:/3d works/doomguy/textures1/head_Metallic.png
+map_Bump -bm 1.000000 D:/3d works/doomguy/textures1/head_Normal.png
+
+newmtl left_arm
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd D:/3d works/doomguy/textures1/left_arm_Base_color.png
+map_Ns D:/3d works/doomguy/textures1/left_arm_Roughness.png
+map_refl D:/3d works/doomguy/textures1/left_arm_Metallic.png
+map_Bump -bm 1.000000 D:/3d works/doomguy/textures1/left_arm_Normal.png
+
+newmtl right_arm
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd D:/3d works/doomguy/textures1/right_arm_Base_color.png
+map_Ns D:/3d works/doomguy/textures1/right_arm_Roughness.png
+map_refl D:/3d works/doomguy/textures1/right_arm_Metallic.png
+map_Bump -bm 1.000000 D:/3d works/doomguy/textures1/right_arm_Normal.png

@@ -1,6 +1,5 @@
 glfw/
 build/
 .vscode/
-assets/
 src/external
 renders/

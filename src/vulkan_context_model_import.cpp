@@ -1,4 +1,4 @@
-#include "external/cgltf.h"
+#include <cgltf.h>
 #include "vulkan_context.hpp"
 #include <iostream>
 
