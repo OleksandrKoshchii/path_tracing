@@ -82,8 +82,6 @@ set(NRD_EMBEDS_DXIL_SHADERS OFF CACHE BOOL "" FORCE)
 set(NRD_STATIC_LIBRARY ON CACHE BOOL "" FORCE)
 set(NRD_NORMAL_ENCODING "2" CACHE STRING "" FORCE)
 
-
-
 add_subdirectory("${NRD_DIR}")
 
 add_library(nrd_integration INTERFACE)
@@ -118,8 +116,8 @@ set(PROJECT_SOURCES
     "${SRC_DIR}/vulkan_context_model_import.cpp"
     "${SRC_DIR}/scene/scene.cpp"
     "${SRC_DIR}/asset_manager.cpp"
-    "${SRC_DIR}/cgltf.cpp"
-    "${SRC_DIR}/stb_image.cpp"
+    "${SRC_DIR}/external/cgltf.cpp"
+    "${SRC_DIR}/external/stb_image.cpp"
     "${SRC_DIR}/nrd_denoiser.cpp"
 )
 

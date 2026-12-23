@@ -22,8 +22,8 @@
 #include "geometry/vertex.hpp"
 #include "texture.hpp"
 #include "nrd_denoiser.hpp"
-#include "cgltf.h"
-#include "stb_image.h"
+#include "external/cgltf.h"
+#include "external/stb_image.h"
 
 
 #ifdef NDEBUG

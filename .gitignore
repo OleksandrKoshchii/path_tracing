@@ -1,7 +1,6 @@
-*
-
-!/src
-!.gitignore
-!/shaders
-!CMakeLists.txt
-
+glfw/
+build/
+.vscode/
+assets/
+src/external
+renders/
