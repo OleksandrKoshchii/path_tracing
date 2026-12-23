@@ -70,6 +70,32 @@ else()
     find_package(glm REQUIRED)
 endif()
 
+# ==============================================================================
+# 2. THIRD-PARTY: NVIDIA NRD & NRI
+# ==============================================================================
+set(NRD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/external/NRD")
+
+set(NRD_NRI ON CACHE BOOL "" FORCE)
+set(NRD_EMBEDS_SPIRV_SHADERS ON CACHE BOOL "" FORCE)
+set(NRD_EMBEDS_DXBC_SHADERS OFF CACHE BOOL "" FORCE)
+set(NRD_EMBEDS_DXIL_SHADERS OFF CACHE BOOL "" FORCE)
+set(NRD_STATIC_LIBRARY ON CACHE BOOL "" FORCE)
+set(NRD_NORMAL_ENCODING "2" CACHE STRING "" FORCE)
+
+
+
+add_subdirectory("${NRD_DIR}")
+
+add_library(nrd_integration INTERFACE)
+target_include_directories(nrd_integration INTERFACE
+    "${NRD_DIR}/Include"
+    "${NRD_DIR}/Integration"
+    "${CMAKE_BINARY_DIR}/_deps/nri-src/Include"
+)
+target_link_libraries(nrd_integration INTERFACE NRD NRI)
+
+
+
 find_program(SLANGC_EXECUTABLE slangc 
     HINTS "$ENV{VULKAN_SDK}/bin"
     DOC "Path to the Slang shader compiler"
@@ -94,22 +120,21 @@ set(PROJECT_SOURCES
     "${SRC_DIR}/asset_manager.cpp"
     "${SRC_DIR}/cgltf.cpp"
     "${SRC_DIR}/stb_image.cpp"
+    "${SRC_DIR}/nrd_denoiser.cpp"
 )
 
-
 add_executable(path_tracer ${PROJECT_SOURCES})
-
 
 target_include_directories(path_tracer PRIVATE 
     ${SRC_DIR}
     /usr/include/stb
 )
 
-
 target_link_libraries(path_tracer PRIVATE 
     Vulkan::Vulkan 
     glfw 
     glm::glm
+    nrd_integration
 )
 
 target_compile_definitions(path_tracer PRIVATE 
@@ -143,7 +168,10 @@ function(add_shader_compilation_command SHADER_NAME)
 
     add_custom_command(
         OUTPUT "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>/${SHADER_BYTECODE_WITH_EXT}"
-        COMMAND ${SLANGC_EXECUTABLE} "${SHADERS_DIR}/${SHADER_SRC_WITH_EXT}" -target spirv -profile spirv_1_4 -emit-spirv-directly -o "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>/${SHADER_BYTECODE_WITH_EXT}"
+        COMMAND ${SLANGC_EXECUTABLE} "${SHADERS_DIR}/${SHADER_SRC_WITH_EXT}"
+                -I "${NRD_DIR}/Include"
+                -target spirv -profile spirv_1_4 -emit-spirv-directly
+                -o "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/$<CONFIG>/${SHADER_BYTECODE_WITH_EXT}"
         DEPENDS "${SHADERS_DIR}/${SHADER_SRC_WITH_EXT}"
         COMMENT "Compiling shader Slang: ${SHADER_NAME}"
     )

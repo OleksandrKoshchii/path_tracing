@@ -11,7 +11,9 @@ struct MaterialPBR //64 bytes
     float     ior;        
     float     transmission;
     uint32_t  albedoTexID;
-    uint32_t albedoSamplerID;
+    uint32_t  albedoSamplerID;
+    uint32_t  emissiveTexID;
+    uint32_t  emissiveSamplerID;
     uint32_t  normalTexID;
     uint32_t  normalSamplerID;
     uint32_t  metallicRoughnessTexID;

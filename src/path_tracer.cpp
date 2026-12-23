@@ -4,6 +4,7 @@ void PathTracer::run()
 {
     initWindow();
     vkContext = VulkanContext(window_, assetManager_);
+    vkContext.update(scene);
     mainLoop(vkContext);
     cleanup(vkContext);
 }
@@ -103,9 +104,35 @@ void PathTracer::processInput(float deltaTime)
         needUpdate = true;
     }
 
+    if (glfwGetKey(window_, GLFW_KEY_0) == GLFW_PRESS) vkContext.debugBufferMode_ = 0; // Accumulation (reference)
+if (glfwGetKey(window_, GLFW_KEY_1) == GLFW_PRESS) vkContext.debugBufferMode_ = 1; // Diffuse Radiance (1 SPP)
+if (glfwGetKey(window_, GLFW_KEY_2) == GLFW_PRESS) vkContext.debugBufferMode_ = 2; // Specular Radiance (1 SPP)
+if (glfwGetKey(window_, GLFW_KEY_3) == GLFW_PRESS) vkContext.debugBufferMode_ = 3; // Beauty Color (1 SPP noise)
+if (glfwGetKey(window_, GLFW_KEY_4) == GLFW_PRESS) vkContext.debugBufferMode_ = 4; // Albedo
+if (glfwGetKey(window_, GLFW_KEY_5) == GLFW_PRESS) vkContext.debugBufferMode_ = 5; // World Normals
+if (glfwGetKey(window_, GLFW_KEY_6) == GLFW_PRESS) vkContext.debugBufferMode_ = 6; // Linear ViewZ
+if (glfwGetKey(window_, GLFW_KEY_7) == GLFW_PRESS) vkContext.debugBufferMode_ = 7; // Motion Vectors
+if (glfwGetKey(window_, GLFW_KEY_8) == GLFW_PRESS) vkContext.debugBufferMode_ = 8; // Roughness
+if (glfwGetKey(window_, GLFW_KEY_9) == GLFW_PRESS) vkContext.debugBufferMode_ = 9; // Smooth
+
+if (glfwGetKey(window_, GLFW_KEY_F1) == GLFW_PRESS) {
+    vkContext.useDenoiser_ = false;
+    vkContext.debugBufferMode_ = 0;
+}
+if (glfwGetKey(window_, GLFW_KEY_F2) == GLFW_PRESS) {
+    vkContext.switchDenoiserAlgorithm(NrdAlgorithm::Reblur);
+}
+if (glfwGetKey(window_, GLFW_KEY_F3) == GLFW_PRESS) {
+    vkContext.switchDenoiserAlgorithm(NrdAlgorithm::Relax);
+}
+
+
+
+
     scene.updateCamInfo(inputInfo.deltaMouseX, inputInfo.deltaMouseY, deltaPos);
 
-    if(needUpdate) vkContext.update(scene);
+    //if(needUpdate) vkContext.update(scene);
+    vkContext.update(scene);
 
     inputInfo.lastMouseX = inputInfo.mouseX;
     inputInfo.lastMouseY = inputInfo.mouseY;

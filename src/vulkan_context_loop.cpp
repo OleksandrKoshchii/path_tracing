@@ -44,8 +44,15 @@ void VulkanContext::executePathTracing()
 			break;        // an unexpected result is returned!
 	}
 
+    if(currentSample % 100 == 0)
+    {
+        std::cout << "sample: " << currentSample << std::endl;
+    }
+
+    if(currentSample < 4096){
     currentSample++;
     pushData.sampleIndex++;
+    }
 }
 
 void VulkanContext::recordPathTracingAndPostprocessingPipelineCommandBuffer(uint32_t imageIndex)
@@ -67,6 +74,7 @@ void VulkanContext::recordPathTracingAndPostprocessingPipelineCommandBuffer(uint
     uint32_t groupY = static_cast<uint32_t>(std::ceil(static_cast<float>(HEIGHT) / 16.f));
 
     // 1. PATH TRACING
+    if(currentSample < 4096){
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *pathTracingPipeline_);
 
     commandBuffer.bindDescriptorSets(
@@ -94,34 +102,49 @@ void VulkanContext::recordPathTracingAndPostprocessingPipelineCommandBuffer(uint
 
     commandBuffer.dispatch(groupX, groupY, 1);
 
+    }    
     // 2. MEMORY SYNC
-    vk::ImageMemoryBarrier2 accumBarrier
-    {
-        .srcStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
-        .srcAccessMask       = vk::AccessFlagBits2::eShaderStorageWrite,
-        .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
-        .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead,
-        .oldLayout           = vk::ImageLayout::eGeneral,
-        .newLayout           = vk::ImageLayout::eGeneral,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image               = *accumulationImage_,
-        .subresourceRange    = 
-        {
-            .aspectMask     = vk::ImageAspectFlagBits::eColor,
-            .baseMipLevel   = 0,
-            .levelCount     = 1,
-            .baseArrayLayer = 0,
-            .layerCount     = 1
-        }
+    vk::MemoryBarrier2 computeSyncBarrier{
+        .srcStageMask  = vk::PipelineStageFlagBits2::eComputeShader,
+        .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+        .dstStageMask  = vk::PipelineStageFlagBits2::eComputeShader,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead
     };
 
-    vk::DependencyInfo depInfo
-    {
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers    = &accumBarrier
+    vk::DependencyInfo depInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers    = &computeSyncBarrier
     };
     commandBuffer.pipelineBarrier2(depInfo);
+
+    if (useDenoiser_ && activeDenoiser_)
+    {
+        DenoiserFrameInputs inputs{
+        .cmd                  = *commandBuffer,
+        .frameIndex           = frameIndex,
+        .resetHistory         = resetDenoiserHistory_,
+        .view                 = currentView_,
+        .prevView             = prevView_,
+        .proj                 = currentProj_,
+        .prevProj             = prevProj_,
+        .beautyColor          = *outBeautyColor_.image,
+        .diffuseRadianceHitT  = *outDiffuseRadianceHitT_.image,
+        .specularRadianceHitT = *outSpecularRadianceHitT_.image,
+        .albedo               = *outAlbedo_.image,
+        .normalRoughness      = *outNormalRoughness_.image,
+        .viewZ                = *outViewZ_.image,
+        .motionVectors        = *outMotionVectors_.image,
+        .outDenoisedDiffuse   = *outDenoisedDiffuse_.image,
+        .outDenoisedSpecular  = *outDenoisedSpecular_.image,
+        .outDenoisedBeauty    = *outBeautyColor_.image
+    };
+
+        activeDenoiser_->denoise(inputs);
+        resetDenoiserHistory_ = false;
+
+        commandBuffer.pipelineBarrier2(depInfo);
+    }
+
 
     // 4. POSTPROCESSING
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *postprocessingPipeline_);
@@ -130,23 +153,28 @@ void VulkanContext::recordPathTracingAndPostprocessingPipelineCommandBuffer(uint
         vk::PipelineBindPoint::eCompute, 
         *postprocessingPipelineLayout_,
         0,                               
-        *postprocessingDescriptorSets_[0][0], // Set 0: accumulationImage_
+        *postprocessingDescriptorSets_[0][0],
         nullptr
     );
 
     commandBuffer.bindDescriptorSets(
         vk::PipelineBindPoint::eCompute, 
-        *postprocessingPipelineLayout_, // Set 1: storageImage (swapchain)
+        *postprocessingPipelineLayout_,
         1,                               
         *postprocessingDescriptorSets_[1][imageIndex],
         nullptr
     );
 
-    commandBuffer.pushConstants<uint32_t>(
+    PostProcessPushData ppData{
+        .samplesQuantity = currentSample + 1,
+        .debugMode       = debugBufferMode_
+    };
+
+    commandBuffer.pushConstants<PostProcessPushData>(
         *postprocessingPipelineLayout_,
         vk::ShaderStageFlagBits::eCompute,
         0,
-        currentSample + 1
+        ppData
     );
 
     commandBuffer.dispatch(groupX, groupY, 1);
@@ -380,15 +408,58 @@ void VulkanContext::transition_image_layout(
 
 void VulkanContext::update(Scene& scene)
 {
+    prevView_ = currentView_;
+    prevProj_ = currentProj_;
+
     auto camInfo = scene.getCameraInfo();
 
     glm::mat4 view = glm::lookAt(camInfo.position, camInfo.position + camInfo.dirForward, camInfo.dirUp);
     glm::mat4 proj = glm::perspective(camInfo.fovy, ASPECT, 0.1f, 100.f);
 
-    pushData.projView = proj * view;
-    pushData.invProjView = inverse(pushData.projView);
-    pushData.position = camInfo.position;
+    currentView_ = view;
+    currentProj_ = proj;
 
-    pushData.sampleIndex = 0;
-    currentSample = 0;
+    glm::mat4 currentProjView = proj * view;
+
+    pushData.prevProjView = pushData.projView;
+
+    if (pushData.projView != currentProjView)
+    {
+        pushData.sampleIndex = 0;
+        currentSample = 0;
+    }
+
+    pushData.projView    = currentProjView;
+    pushData.invProjView = glm::inverse(currentProjView);
+    pushData.position    = camInfo.position;
+}
+
+void VulkanContext::switchDenoiserAlgorithm(NrdAlgorithm algo)
+{
+    if (currentAlgorithm_ != algo || !activeDenoiser_)
+    {
+        logicalDevice_.waitIdle();
+        currentAlgorithm_ = algo;
+
+        DenoiserInitContext nrdInitCtx{
+            .instance         = *instance_,
+            .physicalDevice   = *physicalDevice_,
+            .device           = *logicalDevice_,
+            .queue            = *graphicsAndComputeQueue_,
+            .queueFamilyIndex = queueIndex_,
+            .width            = WIDTH,
+            .height           = HEIGHT,
+            .framesInFlight   = MAX_FRAMES_IN_FLIGHT
+        };
+
+        activeDenoiser_ = std::make_unique<NrdDenoiser>(algo);
+        activeDenoiser_->initialize(nrdInitCtx);
+    }
+
+    if (!useDenoiser_ || resetDenoiserHistory_)
+    {
+        useDenoiser_ = true;
+        resetDenoiserHistory_ = true;
+        debugBufferMode_ = 10;
+    }
 }

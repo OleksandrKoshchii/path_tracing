@@ -191,14 +191,39 @@ void VulkanContext::uploadModels(std::string& filename)
 
     uint32_t imageVectorOffset = static_cast<uint32_t>(imageViews_.size());
 
+
+    std::vector<vk::Format> imageFormats(data->images_count, vk::Format::eR8G8B8A8Unorm);
+
+    for (cgltf_size m = 0; m < data->materials_count; ++m)
+    {
+        const cgltf_material& mat = data->materials[m];
+
+        if (mat.has_pbr_metallic_roughness && mat.pbr_metallic_roughness.base_color_texture.texture)
+        {
+            if (cgltf_image* img = mat.pbr_metallic_roughness.base_color_texture.texture->image)
+                imageFormats[img - data->images] = vk::Format::eR8G8B8A8Srgb;
+        }
+
+        if (mat.emissive_texture.texture)
+        {
+            if (cgltf_image* img = mat.emissive_texture.texture->image)
+                imageFormats[img - data->images] = vk::Format::eR8G8B8A8Srgb;
+        }
+    }
+    
+
     for(int i = 0; i < data->images_count; i++)
     {
         auto& image = data->images[i];
+
+        vk::Format imageFormat = imageFormats[i];
 
         int width = 0;
         int height = 0;
         int channels = 0;
         unsigned char* pixels = nullptr;
+
+        
 
         if(image.buffer_view != nullptr)
         {
@@ -258,7 +283,7 @@ void VulkanContext::uploadModels(std::string& filename)
         {
             .flags = {},
             .imageType = vk::ImageType::e2D,
-            .format = vk::Format::eR8G8B8A8Srgb,
+            .format = imageFormat,
             .extent = vk::Extent3D(static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1),
             .mipLevels = 1,
             .arrayLayers = 1,
@@ -370,7 +395,7 @@ void VulkanContext::uploadModels(std::string& filename)
         {
             .image = *textureImage,
             .viewType         = vk::ImageViewType::e2D,
-            .format           = vk::Format::eR8G8B8A8Srgb,
+            .format           = imageFormat,
             .subresourceRange = 
             {
                 .aspectMask = vk::ImageAspectFlagBits::eColor, 
@@ -464,7 +489,30 @@ void VulkanContext::uploadModels(std::string& filename)
                     newMaterial.emissive.y = primitive.material->emissive_factor[1];
                     newMaterial.emissive.z = primitive.material->emissive_factor[2];
                     newMaterial.emissive.w = primitive.material->emissive_strength.emissive_strength;
+                    
+                    if(primitive.material->emissive_texture.texture)
+                    {
+                            cgltf_texture* texture = primitive.material->emissive_texture.texture;
+        
+                            if (texture->image != nullptr) 
+                            {
+                                uint32_t imageIndex = imageVectorOffset + static_cast<uint32_t>(texture->image - data->images);
+            
+                                newMaterial.emissiveTexID = imageIndex;
 
+                                uint32_t samplerIndex = samplerVectorOffset + static_cast<uint32_t>(texture->sampler - data->samplers);
+
+                                newMaterial.emissiveSamplerID = samplerIndex;
+                            }
+                            else 
+                            {
+                                newMaterial.emissiveTexID = 0xFFFFFFFF;
+                            }
+                    }
+                    else
+                    {
+                        newMaterial.emissiveTexID = 0xFFFFFFFF;
+                    }
 
                     if (primitive.material->has_pbr_metallic_roughness) 
                     {

@@ -11,50 +11,11 @@ VulkanContext::VulkanContext(GLFWwindow* window, AssetManager &assetManager) : w
     createPresentImageViews();
     createStorageImageViews();
 
-    //createGraphicsPipeline();
     createPathTracingPipeline();
     createCommandPool();
 
-    createImage(
-        WIDTH, 
-        HEIGHT, 
-        vk::Format::eR32G32B32A32Sfloat, 
-        vk::ImageTiling::eOptimal, 
-        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
-        vk::MemoryPropertyFlagBits::eDeviceLocal,
-        accumulationImage_,
-        accumulationImageDeviceMemory_,
-        accumulationImageView_);
+    allocateImages();
 
-    auto cmd = beginSingleTimeCommands();
-    vk::ImageMemoryBarrier2 barrier = 
-    {
-	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
-	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
-	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
-	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
-	    .oldLayout           = vk::ImageLayout::eUndefined,
-        .newLayout           = vk::ImageLayout::eGeneral,
-	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-	    .image               = accumulationImage_,
-	    .subresourceRange    = 
-        {
-	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
-	        .baseMipLevel   = 0,
-	        .levelCount     = 1,
-	        .baseArrayLayer = 0,
-	        .layerCount     = 1}
-    };
-	vk::DependencyInfo dependency_info = 
-    {
-	    .dependencyFlags         = {},
-	    .imageMemoryBarrierCount = 1,
-	    .pImageMemoryBarriers    = &barrier
-    };
-    cmd.pipelineBarrier2(dependency_info);
-
-    endSingleTimeCommands(cmd);
 
     createCommandBuffers();
     std::vector<std::string> modelNames;
@@ -66,6 +27,7 @@ VulkanContext::VulkanContext(GLFWwindow* window, AssetManager &assetManager) : w
 
     pushData.height = HEIGHT;
     pushData.width  = WIDTH;
+
     pushData.sampleIndex = 0;
 
 
@@ -75,6 +37,21 @@ VulkanContext::VulkanContext(GLFWwindow* window, AssetManager &assetManager) : w
     createPostprocessingPipeline();
     createPathTracingDescriptorSets();
     createSyncObjects();
+
+    nrdInitCtx = DenoiserInitContext{
+    .instance         = *instance_,
+    .physicalDevice   = *physicalDevice_,
+    .device           = *logicalDevice_,
+    .queue            = *graphicsAndComputeQueue_,
+    .queueFamilyIndex = queueIndex_,
+    .width            = WIDTH,
+    .height           = HEIGHT,
+    .framesInFlight   = MAX_FRAMES_IN_FLIGHT
+};
+activeDenoiser_ = std::make_unique<NrdDenoiser>(NrdAlgorithm::Reblur);
+activeDenoiser_->initialize(nrdInitCtx);
+
+
 }
 
 vk::raii::CommandBuffer VulkanContext::beginSingleTimeCommands()
@@ -308,14 +285,16 @@ bool VulkanContext::isDeviceSuitable( vk::raii::PhysicalDevice const & physicalD
         vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT,
         vk::PhysicalDeviceBufferDeviceAddressFeatures,
         vk::PhysicalDeviceAccelerationStructureFeaturesKHR,
-        vk::PhysicalDeviceRayQueryFeaturesKHR 
+        vk::PhysicalDeviceRayQueryFeaturesKHR,
+        vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR
     >();
 
 
     bool supportsRequiredFeatures = featureChain.template get<vk::PhysicalDeviceVulkan11Features>().shaderDrawParameters &&
                                   featureChain.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering &&
                                   featureChain.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState &&
-                                  featureChain.template get<vk::PhysicalDeviceVulkan13Features>().synchronization2;
+                                  featureChain.template get<vk::PhysicalDeviceVulkan13Features>().synchronization2 &&
+                                  featureChain.template get<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>().computeDerivativeGroupQuads;
 
     auto const& addressFeatures  = featureChain.template get<vk::PhysicalDeviceBufferDeviceAddressFeatures>();
     auto const& asFeatures       = featureChain.template get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
@@ -380,7 +359,8 @@ void VulkanContext::createLogicalDevice()
         vk::PhysicalDeviceVulkan13Features,
         vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT,
         vk::PhysicalDeviceAccelerationStructureFeaturesKHR,
-        vk::PhysicalDeviceRayQueryFeaturesKHR   
+        vk::PhysicalDeviceRayQueryFeaturesKHR,
+        vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR   
     >featureChain = 
     {
         {.features = {
@@ -400,7 +380,8 @@ void VulkanContext::createLogicalDevice()
         {.synchronization2 = true, .dynamicRendering = true},            // Enable dynamic rendering from Vulkan 1.3
         {.extendedDynamicState = true},         // Enable extended dynamic state from the extension
         {.accelerationStructure = true},
-        {.rayQuery = true}    
+        {.rayQuery = true},
+        {.computeDerivativeGroupQuads = true}
     };
 
     vk::DeviceCreateInfo deviceCreateInfo
@@ -696,7 +677,7 @@ void VulkanContext::createPathTracingPipeline()
     };
 
     std::vector<vk::DescriptorSetLayoutBinding> staticBindings;
-    staticBindings.reserve(7);
+    staticBindings.reserve(14);
     
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 0,
@@ -712,38 +693,82 @@ void VulkanContext::createPathTracingPipeline()
     });
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 2,
-        .descriptorType     = vk::DescriptorType::eStorageBuffer,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
         .descriptorCount    = 1,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
-    });
-    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+    });   staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 3,
-        .descriptorType     = vk::DescriptorType::eStorageBuffer,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
         .descriptorCount    = 1,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 4,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });   
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 5,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });   
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 6,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });   
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 7,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });  
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 8,
+        .descriptorType     = vk::DescriptorType::eStorageImage,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 9,
+        .descriptorType     = vk::DescriptorType::eStorageBuffer,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 10,
+        .descriptorType     = vk::DescriptorType::eStorageBuffer,
+        .descriptorCount    = 1,
+        .stageFlags         = vk::ShaderStageFlagBits::eCompute
+    });
+    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+        .binding            = 11,
         .descriptorType     = vk::DescriptorType::eStorageBuffer,
         .descriptorCount    = 1,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });
     
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
-        .binding            = 5,
+        .binding            = 12,
         .descriptorType     = vk::DescriptorType::eSampler,
         .descriptorCount    = 64,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });
 
     staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
-        .binding            = 6,
+        .binding            = 13,
         .descriptorType     = vk::DescriptorType::eSampledImage,
         .descriptorCount    = 1024,
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });   
 
     std::vector<vk::DescriptorSetLayoutBinding> dynamicBindings;
+
+    dynamicBindings.reserve(1);
+
     dynamicBindings.emplace_back(vk::DescriptorSetLayoutBinding{
         .binding            = 0,
         .descriptorType     = vk::DescriptorType::eStorageImage,
@@ -757,9 +782,16 @@ void VulkanContext::createPathTracingPipeline()
         {}, // binding 1
         {}, // binding 2
         {}, // binding 3
+        {}, // binding 4
+        {}, // binding 5
+        {}, // binding 6
+        {}, // binding 7
+        {}, // binding 8
+        {}, // binding 9
+        {}, // binding 10
         {},
-        vk::DescriptorBindingFlagBits::ePartiallyBound, // binding 4 (Samplers)
-        vk::DescriptorBindingFlagBits::ePartiallyBound | vk::DescriptorBindingFlagBits::eVariableDescriptorCount, // binding 5 (Images)
+        vk::DescriptorBindingFlagBits::ePartiallyBound, // binding 12 (Samplers)
+        vk::DescriptorBindingFlagBits::ePartiallyBound | vk::DescriptorBindingFlagBits::eVariableDescriptorCount, // binding 13 (Images)
     };
 
     vk::DescriptorSetLayoutBindingFlagsCreateInfo staticBindingFlagsInfo
@@ -839,14 +871,20 @@ void VulkanContext::createPostprocessingPipeline()
     };
 
     std::vector<vk::DescriptorSetLayoutBinding> staticBindings;
-    staticBindings.reserve(1);
-    
-    staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
-        .binding            = 0,
-        .descriptorType     = vk::DescriptorType::eStorageImage,
-        .descriptorCount    = 1,
-        .stageFlags         = vk::ShaderStageFlagBits::eCompute
-    });
+
+    uint32_t staticBindingsQuantity = 10;
+
+    staticBindings.reserve(staticBindingsQuantity);
+
+    for (uint32_t i = 0; i < staticBindingsQuantity; ++i)
+    {
+        staticBindings.emplace_back(vk::DescriptorSetLayoutBinding{
+            .binding            = i,
+            .descriptorType     = vk::DescriptorType::eStorageImage,
+            .descriptorCount    = 1,
+            .stageFlags         = vk::ShaderStageFlagBits::eCompute
+        });
+    }    
 
     std::vector<vk::DescriptorSetLayoutBinding> dynamicBindings;
     dynamicBindings.emplace_back(vk::DescriptorSetLayoutBinding{
@@ -856,10 +894,7 @@ void VulkanContext::createPostprocessingPipeline()
         .stageFlags         = vk::ShaderStageFlagBits::eCompute
     });
 
-    std::vector<vk::DescriptorBindingFlags> staticBindingFlags = 
-    {
-        {}
-    };
+    std::vector<vk::DescriptorBindingFlags> staticBindingFlags(staticBindingsQuantity, vk::DescriptorBindingFlags{});
 
     vk::DescriptorSetLayoutBindingFlagsCreateInfo staticBindingFlagsInfo
     {
@@ -898,7 +933,7 @@ void VulkanContext::createPostprocessingPipeline()
     {
         .stageFlags = vk::ShaderStageFlagBits::eCompute,
         .offset     = 0,
-        .size       = sizeof(uint32_t) 
+        .size       = sizeof(PostProcessPushData) 
     };
 
     vk::PipelineLayoutCreateInfo postprocessingPipelineLayoutInfo
@@ -950,98 +985,71 @@ void VulkanContext::createPathTracingDescriptorSets()
 
     std::vector<vk::DescriptorPoolSize> poolSizes;
 
-    poolSizes.emplace_back
-    (
-        vk::DescriptorPoolSize
-        {
-            .type            = vk::DescriptorType::eStorageImage,
-            .descriptorCount = 8 //(3 swapchain + 1 accumulation) * 2(path_tracing + postprocessing)
-        }  
-    );
+    poolSizes.emplace_back(vk::DescriptorPoolSize{
+        .type            = vk::DescriptorType::eStorageImage,
+        .descriptorCount = 24 // 8 (PT static) + 8 (PP static) + 3 (PT swapchain) + 3 (PP swapchain) = 22
+    });
 
-    poolSizes.emplace_back
-    (
-        vk::DescriptorPoolSize
-        {
-            .type            = vk::DescriptorType::eStorageBuffer,
-            .descriptorCount = 3
-        }  
-    );
+    poolSizes.emplace_back(vk::DescriptorPoolSize{
+        .type            = vk::DescriptorType::eStorageBuffer,
+        .descriptorCount = 3
+    });
 
-    poolSizes.emplace_back
-    (
-        vk::DescriptorPoolSize
-        {
-            .type            = vk::DescriptorType::eAccelerationStructureKHR,
-            .descriptorCount = 1
-        }  
-    );
+    poolSizes.emplace_back(vk::DescriptorPoolSize{
+        .type            = vk::DescriptorType::eAccelerationStructureKHR,
+        .descriptorCount = 1
+    });
 
-    poolSizes.emplace_back
-    (
-        vk::DescriptorPoolSize
-        {
+    poolSizes.emplace_back(vk::DescriptorPoolSize{
         .type            = vk::DescriptorType::eSampledImage,
         .descriptorCount = maxBindlessTextures
-        }
-    );
+    });
 
-    poolSizes.emplace_back
-    (
-        vk::DescriptorPoolSize
-        {
+    poolSizes.emplace_back(vk::DescriptorPoolSize{
         .type            = vk::DescriptorType::eSampler, 
         .descriptorCount = maxBindlessSamplers
-        }
-    );
+    });
 
-    vk::DescriptorPoolCreateInfo poolInfo
-    {
+    vk::DescriptorPoolCreateInfo poolInfo{
         .flags         = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-        .maxSets       = 8, //4 path tracing, 4 postprocessing
+        .maxSets       = 8, // 4 path tracing, 4 postprocessing
         .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
         .pPoolSizes    = poolSizes.data()
     };
     descriptorPool_ = vk::raii::DescriptorPool(logicalDevice_, poolInfo);
 
     uint32_t variableCounts[] = { currentTextureCount }; 
-
-    vk::DescriptorSetVariableDescriptorCountAllocateInfo variableCountAllocInfo
-    {
+    vk::DescriptorSetVariableDescriptorCountAllocateInfo variableCountAllocInfo{
         .descriptorSetCount = 1,
         .pDescriptorCounts  = variableCounts
     };
 
-    std::vector<vk::DescriptorSetLayout> pathTracingStaticLayouts(1, *pathTracingDescriptorSetLayoutsRAII_[0]); //static PT
-    vk::DescriptorSetAllocateInfo pathTracingAllocInfoStatic
-    {
-        .pNext = &variableCountAllocInfo,
+    std::vector<vk::DescriptorSetLayout> pathTracingStaticLayouts(1, *pathTracingDescriptorSetLayoutsRAII_[0]);
+    vk::DescriptorSetAllocateInfo pathTracingAllocInfoStatic{
+        .pNext              = &variableCountAllocInfo,
         .descriptorPool     = *descriptorPool_,
         .descriptorSetCount = 1,
         .pSetLayouts        = pathTracingStaticLayouts.data()
     };
 
-    std::vector<vk::DescriptorSetLayout> pathTracingDynamicLayouts(3, *pathTracingDescriptorSetLayoutsRAII_[1]); //dynamic PT
-    vk::DescriptorSetAllocateInfo pathTracingAllocInfoDynamic
-    {
+    std::vector<vk::DescriptorSetLayout> pathTracingDynamicLayouts(3, *pathTracingDescriptorSetLayoutsRAII_[1]);
+    vk::DescriptorSetAllocateInfo pathTracingAllocInfoDynamic{
         .descriptorPool     = *descriptorPool_,
         .descriptorSetCount = 3,
         .pSetLayouts        = pathTracingDynamicLayouts.data()
     };
 
-    std::vector<vk::DescriptorSetLayout> postprocessingStaticLayouts(1, *postprocessingDescriptorSetLayoutsRAII_[0]); //static PP
-    vk::DescriptorSetAllocateInfo postprocessingAllocInfoStatic
-    {
-        .pNext = nullptr,
+    std::vector<vk::DescriptorSetLayout> postprocessingStaticLayouts(1, *postprocessingDescriptorSetLayoutsRAII_[0]);
+    vk::DescriptorSetAllocateInfo postprocessingAllocInfoStatic{
+        .pNext              = nullptr,
         .descriptorPool     = *descriptorPool_,
         .descriptorSetCount = 1,
         .pSetLayouts        = postprocessingStaticLayouts.data()
     };
 
-    std::vector<vk::DescriptorSetLayout> postprocessingDynamicLayouts(3, *postprocessingDescriptorSetLayoutsRAII_[1]); //dynamic PP
-    vk::DescriptorSetAllocateInfo postprocessingAllocInfoDynamic
-    {
-        .pNext = nullptr,
+    std::vector<vk::DescriptorSetLayout> postprocessingDynamicLayouts(3, *postprocessingDescriptorSetLayoutsRAII_[1]);
+    vk::DescriptorSetAllocateInfo postprocessingAllocInfoDynamic{
+        .pNext              = nullptr,
         .descriptorPool     = *descriptorPool_,
         .descriptorSetCount = 3,
         .pSetLayouts        = postprocessingDynamicLayouts.data()
@@ -1054,209 +1062,138 @@ void VulkanContext::createPathTracingDescriptorSets()
 
     std::vector<vk::WriteDescriptorSet> writes;
 
+    // 1. TLAS (PT binding 0)
     vk::WriteDescriptorSetAccelerationStructureKHR asInfo{
         .accelerationStructureCount = 1,
         .pAccelerationStructures    = &*tlasHandle_
     };
+    writes.emplace_back(vk::WriteDescriptorSet{
+        .pNext           = &asInfo,
+        .dstSet          = *pathTracingDescriptorSets_[0][0],
+        .dstBinding      = 0,
+        .dstArrayElement = 0,
+        .descriptorCount = 1,
+        .descriptorType  = vk::DescriptorType::eAccelerationStructureKHR
+    });
 
-    writes.emplace_back(vk::WriteDescriptorSet
-        {
-            .pNext           = &asInfo,
-            .dstSet          = *pathTracingDescriptorSets_[0][0],
-            .dstBinding      = 0,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType  = vk::DescriptorType::eAccelerationStructureKHR
-        }
-    );
-
-    vk::DescriptorImageInfo accumulationImageInfo
-    {
-        .sampler     = nullptr,
-        .imageView   = *accumulationImageView_,
-        .imageLayout = vk::ImageLayout::eGeneral
+    std::array<vk::ImageView, 10> outputViews = {
+        *outAccumulation_.view,
+        *outDiffuseRadianceHitT_.view,
+        *outSpecularRadianceHitT_.view,
+        *outBeautyColor_.view,
+        *outAlbedo_.view,
+        *outNormalRoughness_.view,
+        *outViewZ_.view,
+        *outMotionVectors_.view,
+        *outDenoisedDiffuse_.view,
+        *outDenoisedSpecular_.view
     };
 
-    writes.emplace_back(vk::WriteDescriptorSet 
+    std::vector<vk::DescriptorImageInfo> outputImageInfos;
+    outputImageInfos.reserve(10);
+
+    for (uint32_t i = 0; i < 10; ++i)
+    {
+        outputImageInfos.emplace_back(vk::DescriptorImageInfo{
+            .sampler     = nullptr,
+            .imageView   = outputViews[i],
+            .imageLayout = vk::ImageLayout::eGeneral
+        });
+
+        if (i < 8)
         {
-            .dstSet          = *pathTracingDescriptorSets_[0][0],
-            .dstBinding      = 1,
+            writes.emplace_back(vk::WriteDescriptorSet{
+                .dstSet          = *pathTracingDescriptorSets_[0][0],
+                .dstBinding      = i + 1,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType  = vk::DescriptorType::eStorageImage,
+                .pImageInfo      = &outputImageInfos.back()
+            });
+        }
+
+        writes.emplace_back(vk::WriteDescriptorSet{
+            .dstSet          = *postprocessingDescriptorSets_[0][0],
+            .dstBinding      = i,
             .dstArrayElement = 0,
             .descriptorCount = 1,
             .descriptorType  = vk::DescriptorType::eStorageImage,
-            .pImageInfo      = &accumulationImageInfo
-        }
-    );
-
-    vk::DescriptorBufferInfo meshPassportsBufferInfo
-    {
-        .buffer = *meshPassportsBuffer_,
-        .offset = 0,
-        .range = VK_WHOLE_SIZE
-    };
-
-    writes.emplace_back(vk::WriteDescriptorSet
-        {
-            .dstSet          = *pathTracingDescriptorSets_[0][0],
-            .dstBinding      = 2,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType  = vk::DescriptorType::eStorageBuffer,
-            .pBufferInfo     = &meshPassportsBufferInfo
-        }
-    );
-
-    vk::DescriptorBufferInfo materialIDsBufferInfo
-    {
-        .buffer = *mtlIDsBuffer_,
-        .offset = 0,
-        .range = VK_WHOLE_SIZE
-    };
-
-    writes.emplace_back(vk::WriteDescriptorSet
-        {
-            .dstSet          = *pathTracingDescriptorSets_[0][0],
-            .dstBinding      = 3,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType  = vk::DescriptorType::eStorageBuffer,
-            .pBufferInfo     = &materialIDsBufferInfo
-        }
-    );
-
-    vk::DescriptorBufferInfo materialsBufferInfo
-    {
-        .buffer = *mtlsBuffer_,
-        .offset = 0,
-        .range = VK_WHOLE_SIZE
-    };
-
-    writes.emplace_back(vk::WriteDescriptorSet
-        {
-            .dstSet          = *pathTracingDescriptorSets_[0][0],
-            .dstBinding      = 4,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType  = vk::DescriptorType::eStorageBuffer,
-            .pBufferInfo     = &materialsBufferInfo
-        }
-    );
-
-
-    std::vector<vk::DescriptorImageInfo> bindlessImageInfos;
-    bindlessImageInfos.reserve(imageViews_.size());
-    for (const auto& view : imageViews_) 
-    {
-        bindlessImageInfos.emplace_back(vk::DescriptorImageInfo
-            {
-            .sampler     = nullptr,
-            .imageView   = *view,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
-            }
-        );
+            .pImageInfo      = &outputImageInfos.back()
+        });
     }
 
-    if (!bindlessImageInfos.empty()) 
-    {
-        writes.emplace_back(vk::WriteDescriptorSet
-            {
-            .dstSet          = *pathTracingDescriptorSets_[0][0],
-            .dstBinding      = 6,
-            .dstArrayElement = 0,
-            .descriptorCount = static_cast<uint32_t>(bindlessImageInfos.size()),
-            .descriptorType  = vk::DescriptorType::eSampledImage,
-            .pImageInfo      = bindlessImageInfos.data()
-            }
-        );
-    }
+    vk::DescriptorBufferInfo meshPassportsBufferInfo{ .buffer = *meshPassportsBuffer_, .offset = 0, .range = VK_WHOLE_SIZE };
+    writes.emplace_back(vk::WriteDescriptorSet{
+        .dstSet = *pathTracingDescriptorSets_[0][0], .dstBinding = 9, .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &meshPassportsBufferInfo
+    });
+
+    vk::DescriptorBufferInfo materialIDsBufferInfo{ .buffer = *mtlIDsBuffer_, .offset = 0, .range = VK_WHOLE_SIZE };
+    writes.emplace_back(vk::WriteDescriptorSet{
+        .dstSet = *pathTracingDescriptorSets_[0][0], .dstBinding = 10, .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &materialIDsBufferInfo
+    });
+
+    vk::DescriptorBufferInfo materialsBufferInfo{ .buffer = *mtlsBuffer_, .offset = 0, .range = VK_WHOLE_SIZE };
+    writes.emplace_back(vk::WriteDescriptorSet{
+        .dstSet = *pathTracingDescriptorSets_[0][0], .dstBinding = 11, .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &materialsBufferInfo
+    });
 
     std::vector<vk::DescriptorImageInfo> bindlessSamplerInfos;
     bindlessSamplerInfos.reserve(samplers_.size());
     for (const auto& sampler : samplers_) 
     {
-        bindlessSamplerInfos.emplace_back(vk::DescriptorImageInfo
-            {
-            .sampler     = *sampler,
-            .imageView   = nullptr
-            }
-        );
+        bindlessSamplerInfos.emplace_back(vk::DescriptorImageInfo{ .sampler = *sampler, .imageView = nullptr });
     }
-
     if (!bindlessSamplerInfos.empty()) 
     {
-        writes.emplace_back(vk::WriteDescriptorSet
-            {
-            .dstSet          = *pathTracingDescriptorSets_[0][0],
-            .dstBinding      = 5,
-            .dstArrayElement = 0,
+        writes.emplace_back(vk::WriteDescriptorSet{
+            .dstSet = *pathTracingDescriptorSets_[0][0], .dstBinding = 12,
             .descriptorCount = static_cast<uint32_t>(bindlessSamplerInfos.size()),
-            .descriptorType  = vk::DescriptorType::eSampler,
-            .pImageInfo      = bindlessSamplerInfos.data()
-            }
-        );
+            .descriptorType = vk::DescriptorType::eSampler, .pImageInfo = bindlessSamplerInfos.data()
+        });
     }
 
-    std::vector<vk::DescriptorImageInfo> imageInfos;
-    imageInfos.reserve(4);
+    std::vector<vk::DescriptorImageInfo> bindlessImageInfos;
+    bindlessImageInfos.reserve(imageViews_.size());
+    for (const auto& view : imageViews_) 
+    {
+        bindlessImageInfos.emplace_back(vk::DescriptorImageInfo{
+            .sampler = nullptr, .imageView = *view, .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+        });
+    }
+    if (!bindlessImageInfos.empty()) 
+    {
+        writes.emplace_back(vk::WriteDescriptorSet{
+            .dstSet = *pathTracingDescriptorSets_[0][0], .dstBinding = 13,
+            .descriptorCount = static_cast<uint32_t>(bindlessImageInfos.size()),
+            .descriptorType = vk::DescriptorType::eSampledImage, .pImageInfo = bindlessImageInfos.data()
+        });
+    }
 
+    std::vector<vk::DescriptorImageInfo> swapchainImageInfos;
+    swapchainImageInfos.reserve(3);
     for (uint32_t i = 0; i < 3; ++i) 
     {
-        imageInfos.emplace_back(vk::DescriptorImageInfo
-            {
-                .sampler     = nullptr,
-                .imageView   = *storageImageViews_[i],
-                .imageLayout = vk::ImageLayout::eGeneral
-            }
-        );
+        swapchainImageInfos.emplace_back(vk::DescriptorImageInfo{
+            .sampler = nullptr, .imageView = *storageImageViews_[i], .imageLayout = vk::ImageLayout::eGeneral
+        });
 
-        writes.emplace_back(vk::WriteDescriptorSet 
-            {
-                .dstSet          = *pathTracingDescriptorSets_[1][i],
-                .dstBinding      = 0,
-                .dstArrayElement = 0,
-                .descriptorCount = 1,
-                .descriptorType  = vk::DescriptorType::eStorageImage,
-                .pImageInfo      = &imageInfos.back()
-            }
-        );
+        writes.emplace_back(vk::WriteDescriptorSet{
+            .dstSet = *pathTracingDescriptorSets_[1][i], .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &swapchainImageInfos.back()
+        });
 
-        writes.emplace_back(vk::WriteDescriptorSet 
-            {
-                .dstSet          = *postprocessingDescriptorSets_[1][i],
-                .dstBinding      = 0,
-                .dstArrayElement = 0,
-                .descriptorCount = 1,
-                .descriptorType  = vk::DescriptorType::eStorageImage,
-                .pImageInfo      = &imageInfos.back()
-            }
-        );
+        writes.emplace_back(vk::WriteDescriptorSet{
+            .dstSet = *postprocessingDescriptorSets_[1][i], .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &swapchainImageInfos.back()
+        });
     }
 
-    imageInfos.emplace_back(vk::DescriptorImageInfo
-        {
-            .sampler     = nullptr,
-            .imageView   = *accumulationImageView_,
-            .imageLayout = vk::ImageLayout::eGeneral
-        }
-    );
-
-    writes.emplace_back(vk::WriteDescriptorSet 
-        {
-            .dstSet          = *postprocessingDescriptorSets_[0][0],
-            .dstBinding      = 0,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType  = vk::DescriptorType::eStorageImage,
-            .pImageInfo      = &imageInfos.back()
-        }
-    );
-
     logicalDevice_.updateDescriptorSets(writes, nullptr);
-
     std::cout << "DescriptorSetsCreated!!!\n";
 }
-
-
 
 void VulkanContext::createCommandPool()
 {
@@ -1306,3 +1243,392 @@ void VulkanContext::createSyncObjects()
 	}
 }
 
+void VulkanContext::allocateImages()
+{
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR32G32B32A32Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outAccumulation_.image,
+        outAccumulation_.memory,
+        outAccumulation_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR16G16B16A16Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outDiffuseRadianceHitT_.image,
+        outDiffuseRadianceHitT_.memory,
+        outDiffuseRadianceHitT_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR16G16B16A16Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outSpecularRadianceHitT_.image,
+        outSpecularRadianceHitT_.memory,
+        outSpecularRadianceHitT_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR32G32B32A32Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outBeautyColor_.image,
+        outBeautyColor_.memory,
+        outBeautyColor_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR16G16B16A16Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outAlbedo_.image,
+        outAlbedo_.memory,
+        outAlbedo_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR16G16B16A16Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outNormalRoughness_.image,
+        outNormalRoughness_.memory,
+        outNormalRoughness_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR32Sfloat,
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outViewZ_.image,
+        outViewZ_.memory,
+        outViewZ_.view);
+    
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR16G16B16A16Sfloat, 
+        vk::ImageTiling::eOptimal, 
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        vk::MemoryPropertyFlagBits::eDeviceLocal,
+        outMotionVectors_.image,
+        outMotionVectors_.memory,
+        outMotionVectors_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR16G16B16A16Sfloat, 
+        vk::ImageTiling::eOptimal,
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+        vk::MemoryPropertyFlagBits::eDeviceLocal, 
+        outDenoisedDiffuse_.image, 
+        outDenoisedDiffuse_.memory, 
+        outDenoisedDiffuse_.view);
+
+    createImage(
+        WIDTH, 
+        HEIGHT, 
+        vk::Format::eR16G16B16A16Sfloat, 
+        vk::ImageTiling::eOptimal,
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+        vk::MemoryPropertyFlagBits::eDeviceLocal, 
+        outDenoisedSpecular_.image, 
+        outDenoisedSpecular_.memory, 
+        outDenoisedSpecular_.view);
+
+
+    auto cmd = beginSingleTimeCommands();
+
+    std::vector<vk::ImageMemoryBarrier2> barriers;
+
+    uint32_t barriersQuantity = 10;
+
+    barriers.reserve(barriersQuantity);
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outAccumulation_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outDiffuseRadianceHitT_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outSpecularRadianceHitT_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outBeautyColor_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outAlbedo_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outNormalRoughness_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+    ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outViewZ_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outMotionVectors_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outDenoisedDiffuse_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+
+    barriers.emplace_back(
+        vk::ImageMemoryBarrier2
+        (
+        {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outDenoisedSpecular_.image,
+	    .subresourceRange    = 
+            {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1
+            }
+        }       
+        ));
+    /*vk::ImageMemoryBarrier2 barrier = 
+    {
+	    .srcStageMask        = vk::PipelineStageFlagBits2::eTopOfPipe,
+	    .srcAccessMask       = vk::AccessFlagBits2::eNone,
+	    .dstStageMask        = vk::PipelineStageFlagBits2::eComputeShader,
+	    .dstAccessMask       = vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eShaderStorageWrite,
+	    .oldLayout           = vk::ImageLayout::eUndefined,
+        .newLayout           = vk::ImageLayout::eGeneral,
+	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+	    .image               = outAccumulation_.image,
+	    .subresourceRange    = 
+        {
+	        .aspectMask     = vk::ImageAspectFlagBits::eColor,
+	        .baseMipLevel   = 0,
+	        .levelCount     = 1,
+	        .baseArrayLayer = 0,
+	        .layerCount     = 1}
+    };*/
+	vk::DependencyInfo dependency_info = 
+    {
+	    .dependencyFlags         = {},
+	    .imageMemoryBarrierCount = barriersQuantity,
+	    .pImageMemoryBarriers    = barriers.data()
+    };
+    cmd.pipelineBarrier2(dependency_info);
+
+    endSingleTimeCommands(cmd);
+}

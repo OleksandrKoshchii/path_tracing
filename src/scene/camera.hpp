@@ -5,12 +5,13 @@
 
 struct PushData
 {
-   glm::mat4 invProjView;
-   glm::mat4 projView;
-   glm::vec3 position;
-   float width;
-   float height;
-   uint32_t sampleIndex;
+    glm::mat4 invProjView;
+    glm::mat4 projView;
+    glm::mat4 prevProjView; 
+    glm::vec3 position;
+    float width;
+    float height;
+    uint32_t sampleIndex;
 };
 
 struct CameraInfo

@@ -21,8 +21,10 @@
 #include "asset_manager.hpp"
 #include "geometry/vertex.hpp"
 #include "texture.hpp"
+#include "nrd_denoiser.hpp"
 #include "cgltf.h"
 #include "stb_image.h"
+
 
 #ifdef NDEBUG
 constexpr bool enableValidationLayers = false;
@@ -32,6 +34,20 @@ constexpr bool enableValidationLayers = true;
 
 const std::vector<char const*> validationLayers = {
     "VK_LAYER_KHRONOS_validation"
+};
+
+struct GBufferAttachment
+{
+    vk::raii::Image        image       = nullptr;
+    vk::raii::DeviceMemory memory      = nullptr;
+    vk::raii::ImageView    view        = nullptr;
+    vk::Format             format      = vk::Format::eUndefined;
+};
+
+struct PostProcessPushData 
+{
+    uint32_t samplesQuantity;
+    uint32_t debugMode; // 0=Accumulation, 1=Diffuse, 2=Specular, 3=Beauty(1spp), 4=Albedo, 5=Normals, 6=ViewZ, 7=MotionVectors
 };
 
 class VulkanContext
@@ -55,6 +71,12 @@ public:
     void update(Scene& scene);
 
     void cleanup();
+
+    uint32_t debugBufferMode_ = 0;
+    bool useDenoiser_ = false;
+    bool resetDenoiserHistory_ = false;
+    
+    void switchDenoiserAlgorithm(NrdAlgorithm algo);
 private:
     GLFWwindow* window_ = nullptr;
     AssetManager assetManager_;
@@ -105,7 +127,9 @@ private:
         vk::KHRSwapchainExtensionName,
         vk::KHRAccelerationStructureExtensionName,
         vk::KHRDeferredHostOperationsExtensionName,
-        vk::KHRRayQueryExtensionName
+        vk::KHRRayQueryExtensionName,
+        vk::KHRPushDescriptorExtensionName,
+        vk::KHRComputeShaderDerivativesExtensionName
     };
 
 
@@ -133,9 +157,27 @@ private:
     vk::raii::Buffer mtlsBuffer_ = nullptr;
     vk::raii::DeviceMemory mtlsMemory_ = nullptr;
 
-    vk::raii::Image accumulationImage_ = nullptr;
-    vk::raii::ImageView accumulationImageView_ = nullptr;
-    vk::raii::DeviceMemory accumulationImageDeviceMemory_ = nullptr;
+    GBufferAttachment outAccumulation_;
+    GBufferAttachment outDiffuseRadianceHitT_;
+    GBufferAttachment outSpecularRadianceHitT_;
+    GBufferAttachment outBeautyColor_;
+    GBufferAttachment outAlbedo_;
+    GBufferAttachment outNormalRoughness_;
+    GBufferAttachment outViewZ_;
+    GBufferAttachment outMotionVectors_;
+
+    GBufferAttachment outDenoisedDiffuse_;
+    GBufferAttachment outDenoisedSpecular_;
+
+    DenoiserInitContext nrdInitCtx;
+    std::unique_ptr<IDenoiser> activeDenoiser_;
+
+    glm::mat4 currentView_{1.0f};
+    glm::mat4 prevView_{1.0f};
+    glm::mat4 currentProj_{1.0f};
+    glm::mat4 prevProj_{1.0f};
+
+    NrdAlgorithm currentAlgorithm_ = NrdAlgorithm::Reblur;
 
     //####################
     //#       BLAS       #
@@ -242,6 +284,8 @@ private:
     void uploadAllModels(std::vector<std::string> &filenames);
 
     void allocateResourceBuffers();
+
+    void allocateImages();
 
     void uploadModels(std::string& filename);
 
